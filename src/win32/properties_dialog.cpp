@@ -232,10 +232,27 @@ INT_PTR CALLBACK PropertiesDialog::dialog_proc(HWND dialog, UINT message, WPARAM
             switch (LOWORD(wparam))
             {
             case IDC_PROPERTIES_COPY_ADDRESS:
-                state->copy(dialog, IDC_PROPERTIES_ADDRESS);
+                try
+                {
+                    state->copy(dialog, IDC_PROPERTIES_ADDRESS);
+                }
+                catch (const std::exception& error)
+                {
+                    MessageBoxW(dialog, win32_string(to_utf16(error.what()).c_str()),
+                                win32_string(u"S3 Properties"), MB_OK | MB_ICONWARNING);
+                }
                 return TRUE;
             case IDC_PROPERTIES_COPY_URL:
-                state->copy(dialog, IDC_PROPERTIES_URL);
+                try
+                {
+                    state->copy(dialog, IDC_PROPERTIES_URL);
+                    SetDlgItemTextW(dialog, IDC_PROPERTIES_LINK_STATUS,
+                                    win32_string(u"Link copied."));
+                }
+                catch (const std::exception& error)
+                {
+                    set_text(dialog, IDC_PROPERTIES_LINK_STATUS, error.what());
+                }
                 return TRUE;
             case IDC_PROPERTIES_EXPIRY:
                 if (HIWORD(wparam) == CBN_SELCHANGE)

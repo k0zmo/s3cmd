@@ -455,3 +455,71 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
     CHECK(tag_requests == (folder ? 0 : 1));
     CHECK(unexpected_requests == 0);
 }
+
+TEST_CASE("Properties preserves loaded metadata when copying a link fails", "[unit]")
+{
+    std::atomic<bool> lock_ready{};
+    std::atomic<bool> lock_acquired{};
+    std::jthread clipboard_holder([&](std::stop_token stop) {
+        const auto holder = CreateWindowExW(0, L"STATIC", nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE,
+                                            nullptr, nullptr, nullptr);
+        bool opened{};
+        for (int attempt = 0; holder && !opened && attempt < 20 && !stop.stop_requested(); ++attempt)
+        {
+            opened = OpenClipboard(holder) != FALSE;
+            if (!opened)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        lock_acquired = opened;
+        lock_ready = true;
+        while (!stop.stop_requested())
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (opened)
+            CloseClipboard();
+        if (holder)
+            DestroyWindow(holder);
+    });
+    while (!lock_ready)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE(lock_acquired);
+
+    int stage{};
+    PropertiesDriver driver([&](HWND dialog) {
+        if (stage == 0 && dialog_text(dialog, IDC_PROPERTIES_TAG_STATUS) == u"No tags.")
+        {
+            SendMessageW(dialog, WM_COMMAND, IDC_PROPERTIES_GENERATE, 0);
+            ++stage;
+        }
+        else if (stage == 1 && !dialog_text(dialog, IDC_PROPERTIES_URL).empty())
+        {
+            SendMessageW(dialog, WM_COMMAND, IDC_PROPERTIES_COPY_URL, 0);
+            CHECK(dialog_text(dialog, IDC_PROPERTIES_DETAILS) == u"Size: 42 bytes");
+            CHECK(dialog_text(dialog, IDC_PROPERTIES_TAG_STATUS) == u"No tags.");
+            CHECK(dialog_text(dialog, IDC_PROPERTIES_LINK_STATUS) ==
+                  u"Cannot open the clipboard. Try again.");
+            clipboard_holder.request_stop();
+            clipboard_holder.join();
+            SendMessageW(dialog, WM_COMMAND, IDC_PROPERTIES_COPY_URL, 0);
+            CHECK(dialog_text(dialog, IDC_PROPERTIES_LINK_STATUS) == u"Link copied.");
+            ++stage;
+            PropertiesDriver::finish(dialog);
+        }
+    });
+
+    s3cmd::S3Properties properties;
+    properties.kind = s3cmd::PropertiesKind::object;
+    properties.address = "s3://bucket/file.txt";
+    properties.details = "Size: 42 bytes";
+    s3cmd::PropertiesDialog dialog(
+        properties,
+        [](s3cmd::S3Properties& state) { state.region = "eu-central-1"; },
+        [](s3cmd::S3Properties snapshot, const std::atomic<bool>&) {
+            snapshot.tag_status = "No tags.";
+            return snapshot;
+        },
+        [](unsigned) { return std::string("https://example.test/signed"); });
+    dialog.show(nullptr);
+    CHECK(driver.activated);
+    CHECK_FALSE(driver.timed_out);
+    CHECK(stage == 2);
+}
