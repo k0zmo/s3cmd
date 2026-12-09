@@ -114,27 +114,19 @@ thread_local bool suppress_presign_logging{};
 std::mutex object_metadata_mutex;
 ObjectMetadataCache object_metadata;
 
-std::optional<ObjectMetadata> cached_object_metadata(RemotePathView path)
+std::optional<ObjectMetadata> cached_object_metadata(const RemotePath& path)
 {
     if (path.profile.empty() || path.bucket.empty() || path.key.empty())
         return std::nullopt;
 
-    // Cache prefixes use S3 separators. Host paths may use either separator.
-    // Keep the backing string alive until the lookup through path.key completes.
-    std::u16string normalized_key;
-    if (path.key.find(u'\\') != std::u16string_view::npos)
-    {
-        normalized_key = path.key;
-        std::replace(normalized_key.begin(), normalized_key.end(), u'\\', u'/');
-        path.key = normalized_key;
-    }
-    const auto separator = path.key.rfind(u'/');
-    const auto name_start = separator == std::u16string_view::npos ? 0 : separator + 1;
+    const std::string_view key{path.key};
+    const auto separator = key.rfind('/');
+    const auto name_start = separator == std::string_view::npos ? 0 : separator + 1;
     std::scoped_lock lock(object_metadata_mutex);
-    if (const auto* found = object_metadata.find(
-            MetadataDirectory<std::u16string_view>{path.profile, path.bucket,
-                                                 path.key.substr(0, name_start)},
-            path.key.substr(name_start)))
+    if (const auto* found =
+            object_metadata.find(MetadataDirectory<std::string_view>{path.profile, path.bucket,
+                                                                     key.substr(0, name_start)},
+                                 key.substr(name_start)))
     {
         return *found;
     }
@@ -581,7 +573,7 @@ void show_properties(HWND owner, const char16_t* remote_name)
 {
     std::optional<AwsLease> lease;
     const auto path = RemotePath::make(remote_name);
-    const auto cached = cached_object_metadata(RemotePathView::make(remote_name));
+    const auto cached = cached_object_metadata(path);
     // Fill initial properies
     S3Properties properties;
     properties.kind = path.key.empty() ? PropertiesKind::bucket
@@ -601,8 +593,7 @@ void show_properties(HWND owner, const char16_t* remote_name)
             cached->storage_class);
         properties.details = fmt::format(
             "Size: {} bytes\r\nModified: {}\r\nStorage class: {}\r\nETag: {}", cached->size,
-            cached->modified.ToGmtString(Aws::Utils::DateFormat::ISO_8601), storage,
-            to_utf8(cached->etag));
+            cached->modified.ToGmtString(Aws::Utils::DateFormat::ISO_8601), storage, cached->etag);
     }
     else
     {
@@ -855,8 +846,8 @@ private:
                                  static_cast<std::uint64_t>(object.GetSize()),
                                  to_file_time(object.GetLastModified())))
                 {
-                    metadata[entries_.back().name] = {
-                        object.GetStorageClass(), to_utf16(object.GetETag()),
+                    metadata[std::string{object_name}] = {
+                        object.GetStorageClass(), object.GetETag(),
                         static_cast<std::uint64_t>(object.GetSize()), object.GetLastModified()};
                 }
             }
@@ -868,9 +859,7 @@ private:
 
         // Update metadata for this directory
         std::scoped_lock lock(object_metadata_mutex);
-        object_metadata.add(
-            {to_utf16(path.profile), to_utf16(path.bucket), to_utf16(prefix)},
-            std::move(metadata));
+        object_metadata.add({path.profile, path.bucket, prefix}, std::move(metadata));
     }
 
 private:
@@ -1211,8 +1200,8 @@ try
     std::string listed_etag;
     if (!resume && info && listed_size != 0)
     {
-        if (const auto metadata = cached_object_metadata(RemotePathView::make(remote_name)))
-            listed_etag = to_utf8(metadata->etag);
+        if (const auto metadata = cached_object_metadata(path))
+            listed_etag = metadata->etag;
     }
     if (!listed_etag.empty() && !resume_file.write_resume_record({listed_etag, listed_size}))
         return FS_FILE_WRITEERROR;
@@ -1738,32 +1727,33 @@ int content_get_supported_field(int field_index, char* field_name, char* units, 
 }
 
 int content_get_value(const char16_t* file_name, int field_index, void* field_value, int max_length)
+try
 {
     if (field_index < 0 || field_index >= 3)
         return ft_nosuchfield;
     if (!file_name || !field_value || max_length < static_cast<int>(sizeof(char16_t)))
         return ft_fileerror;
 
-    const auto copy_value = [&](std::u16string_view value) {
+    const auto copy_value = [&](std::string_view value) {
         if (value.empty())
             return ft_fieldempty;
+        const auto wide = to_utf16(value);
         auto* output = static_cast<char16_t*>(field_value);
         const auto capacity = static_cast<std::size_t>(max_length) / sizeof(char16_t);
-        const auto length = std::min(value.size(), capacity - 1);
-        std::copy_n(value.data(), length, output);
+        const auto length = std::min(wide.size(), capacity - 1);
+        std::copy_n(wide.data(), length, output);
         output[length] = u'\0';
         return ft_stringw;
     };
 
-    const auto path = RemotePathView::make(file_name);
+    const auto path = RemotePath::make(file_name);
 
     if (field_index == 0) // Region
     {
         if (path.profile.empty() || path.bucket.empty())
             return ft_fieldempty; // No region at profile level
         // Get region from a cached config
-        return copy_value(to_utf16(
-            ProfileConfig(to_utf8(path.profile)).bucket_region(to_utf8(path.bucket))));
+        return copy_value(ProfileConfig(path.profile).bucket_region(path.bucket));
     }
     // Keys fields
     else
@@ -1780,16 +1770,13 @@ int content_get_value(const char16_t* file_name, int field_index, void* field_va
         switch (field_index)
         {
         case 1: // Storage class
-        {
-            const auto storage_class =
+            return copy_value(
                 Aws::S3::Model::ObjectStorageClassMapper::GetNameForObjectStorageClass(
-                    found->storage_class);
-            return copy_value(to_utf16(storage_class));
-        }
+                    found->storage_class));
         case 2: // Etag
         {
-            std::u16string_view etag{found->etag};
-            if (etag.size() > 2 && etag.starts_with(u'"') && etag.ends_with(u'"'))
+            std::string_view etag{found->etag};
+            if (etag.size() > 2 && etag.starts_with('"') && etag.ends_with('"'))
                 return copy_value(etag.substr(1, etag.size() - 2));
             return copy_value(etag);
         }
@@ -1798,6 +1785,11 @@ int content_get_value(const char16_t* file_name, int field_index, void* field_va
 
     // Unreachable
     return ft_nosuchfield;
+}
+catch (const std::exception& error)
+{
+    log_unexpected("FsContentGetValueW", error);
+    return ft_fileerror;
 }
 
 } // namespace s3cmd

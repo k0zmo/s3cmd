@@ -1174,10 +1174,10 @@ TEST_CASE("Object metadata retention is bounded by entry count", "[unit]")
 {
     using namespace s3cmd;
     using Aws::S3::Model::ObjectStorageClass;
-    const MetadataDirectory<> a{u"work", u"bucket", u"a\\"};
-    const MetadataDirectory<> b{u"work", u"bucket", u"b\\"};
-    const MetadataDirectory<> c{u"work", u"bucket", u"c\\"};
-    const ObjectMetadataMap objects{{u"file.txt", {ObjectStorageClass::STANDARD, u"abc123"}}};
+    const MetadataDirectory<> a{"work", "bucket", "a/"};
+    const MetadataDirectory<> b{"work", "bucket", "b/"};
+    const MetadataDirectory<> c{"work", "bucket", "c/"};
+    const ObjectMetadataMap objects{{"file.txt", {ObjectStorageClass::STANDARD, "abc123"}}};
     ObjectMetadataCache cache(4);
     cache.add(a, objects);
     cache.add(b, objects);
@@ -1185,50 +1185,50 @@ TEST_CASE("Object metadata retention is bounded by entry count", "[unit]")
 
     SECTION("a successful lookup retains the older directory")
     {
-        REQUIRE(cache.find(a, u"file.txt"));
+        REQUIRE(cache.find(a, "file.txt"));
         cache.add(c, objects);
-        CHECK(cache.find(b, u"file.txt") == nullptr);
-        CHECK(cache.find(a, u"file.txt") != nullptr);
-        CHECK(cache.find(c, u"file.txt") != nullptr);
+        CHECK(cache.find(b, "file.txt") == nullptr);
+        CHECK(cache.find(a, "file.txt") != nullptr);
+        CHECK(cache.find(c, "file.txt") != nullptr);
         CHECK(cache.retained_entries() == 4);
         cache.add(b, objects);
-        CHECK(cache.find(b, u"file.txt") != nullptr);
+        CHECK(cache.find(b, "file.txt") != nullptr);
     }
     SECTION("misses do not update recency")
     {
-        CHECK(cache.find(a, u"missing") == nullptr);
+        CHECK(cache.find(a, "missing") == nullptr);
         cache.add(c, objects);
-        CHECK(cache.find(a, u"file.txt") == nullptr);
-        CHECK(cache.find(b, u"file.txt") != nullptr);
+        CHECK(cache.find(a, "file.txt") == nullptr);
+        CHECK(cache.find(b, "file.txt") != nullptr);
     }
     SECTION("replacement updates recency without accumulating entries")
     {
         cache.add(a, objects);
         CHECK(cache.retained_entries() == 4);
         cache.add(c, objects);
-        CHECK(cache.find(b, u"file.txt") == nullptr);
-        CHECK(cache.find(a, u"file.txt") != nullptr);
+        CHECK(cache.find(b, "file.txt") == nullptr);
+        CHECK(cache.find(a, "file.txt") != nullptr);
     }
     SECTION("an oversized directory stays complete until a new publication")
     {
-        ObjectMetadataMap large{{u"one", {ObjectStorageClass::STANDARD, u"first"}},
-                                {u"two", {ObjectStorageClass::STANDARD, u"second"}},
-                                {u"three", {ObjectStorageClass::STANDARD, u"third"}},
-                                {u"four", {ObjectStorageClass::STANDARD, u"fourth"}}};
+        ObjectMetadataMap large{{"one", {ObjectStorageClass::STANDARD, "first"}},
+                                {"two", {ObjectStorageClass::STANDARD, "second"}},
+                                {"three", {ObjectStorageClass::STANDARD, "third"}},
+                                {"four", {ObjectStorageClass::STANDARD, "fourth"}}};
         cache.add(c, std::move(large));
         CHECK(cache.retained_entries() == 5);
-        CHECK(cache.find(a, u"file.txt") == nullptr);
-        CHECK(cache.find(b, u"file.txt") == nullptr);
-        CHECK(cache.find(c, u"one") != nullptr);
-        CHECK(cache.find(c, u"two") != nullptr);
+        CHECK(cache.find(a, "file.txt") == nullptr);
+        CHECK(cache.find(b, "file.txt") == nullptr);
+        CHECK(cache.find(c, "one") != nullptr);
+        CHECK(cache.find(c, "two") != nullptr);
         cache.add(a, objects);
-        CHECK(cache.find(c, u"one") == nullptr);
+        CHECK(cache.find(c, "one") == nullptr);
         CHECK(cache.retained_entries() == 2);
     }
     SECTION("empty replacements still consume one entry and clear old objects")
     {
         cache.add(a, {});
-        CHECK(cache.find(a, u"file.txt") == nullptr);
+        CHECK(cache.find(a, "file.txt") == nullptr);
         CHECK(cache.retained_entries() == 3);
         ObjectMetadataCache empty_cache(1);
         empty_cache.add(a, {});
@@ -1239,7 +1239,7 @@ TEST_CASE("Object metadata retention is bounded by entry count", "[unit]")
     {
         cache.clear();
         CHECK(cache.retained_entries() == 0);
-        CHECK(cache.find(a, u"file.txt") == nullptr);
+        CHECK(cache.find(a, "file.txt") == nullptr);
         cache.add(a, objects);
         CHECK(cache.retained_entries() == 2);
     }
