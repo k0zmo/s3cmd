@@ -73,7 +73,7 @@ Change the region to update the preview before you select Create.
 F8 or Delete deletes a bucket from AWS only if it is empty, including all object versions and delete markers.
 The plugin never deletes bucket contents as part of a bucket deletion.
 
-The plugin exposes `Region` for bucket entries and `Storage class` plus `ETag` for object entries as Total Commander content fields. Add them to a custom-column view when needed.
+The plugin exposes `Region` for buckets, folders, and objects, and `Storage class` plus `ETag` for objects as Total Commander content fields. Add them to a custom-column view when needed.
 
 Select Properties for a bucket, object, or folder to copy its real `s3://` address.
 Bucket and object properties show their region and tags.

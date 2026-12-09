@@ -1140,11 +1140,19 @@ TEST_CASE("Region is exposed as a Total Commander content field", "[unit]")
     CHECK(std::string_view(name) == "ETag");
     CHECK(s3cmd::content_get_supported_field(3, name, units, sizeof(name)) == ft_nomorefields);
 
+    char16_t profile_path[] = u"\\work";
     char16_t bucket_path[] = u"\\work\\owned-bucket";
+    char16_t folder_path[] = u"\\work\\owned-bucket\\folder";
+    char16_t object_path[] = u"\\work\\owned-bucket\\file.txt";
     char16_t value[32]{};
     {
         PluginSession session;
+        CHECK(s3cmd::content_get_value(profile_path, 0, value, sizeof(value)) == ft_fieldempty);
         CHECK(s3cmd::content_get_value(bucket_path, 0, value, sizeof(value)) == ft_stringw);
+        CHECK(std::u16string_view(value) == u"ap-southeast-1");
+        CHECK(s3cmd::content_get_value(folder_path, 0, value, sizeof(value)) == ft_stringw);
+        CHECK(std::u16string_view(value) == u"ap-southeast-1");
+        CHECK(s3cmd::content_get_value(object_path, 0, value, sizeof(value)) == ft_stringw);
         CHECK(std::u16string_view(value) == u"ap-southeast-1");
 
         char16_t short_value[4]{u'?', u'?', u'?', u'?'};
@@ -1155,8 +1163,6 @@ TEST_CASE("Region is exposed as a Total Commander content field", "[unit]")
 
         s3cmd::reset_config();
         CHECK(s3cmd::content_get_value(bucket_path, 0, value, sizeof(value)) == ft_fieldempty);
-
-        char16_t object_path[] = u"\\work\\owned-bucket\\file.txt";
         CHECK(s3cmd::content_get_value(object_path, 0, value, sizeof(value)) == ft_fieldempty);
     }
 

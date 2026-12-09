@@ -1757,11 +1757,10 @@ int content_get_value(const char16_t* file_name, int field_index, void* field_va
 
     const auto path = RemotePathView::make(file_name);
 
-    // Bucket fields
     if (field_index == 0) // Region
     {
         if (path.profile.empty() || path.bucket.empty())
-            return ft_fieldempty; // No region for keys
+            return ft_fieldempty; // No region at profile level
         // Get region from a cached config
         return copy_value(to_utf16(
             ProfileConfig(to_utf8(path.profile)).bucket_region(to_utf8(path.bucket))));
