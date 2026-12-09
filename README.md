@@ -8,19 +8,22 @@ The plugin has a simple path: AWS profile, S3 bucket, then object(s).
 
 ## Install
 
-Choose the release ZIP for your Total Commander version: `win32` for 32-bit or `win64` for 64-bit.
-The package contains `s3cmd.wfx` (32-bit) or `s3cmd.wfx64` (64-bit), `pluginst.inf`, this README, and icon licenses.
+Choose the release ZIP for your platform: `win32` for 32-bit Windows, `win64` for 64-bit Windows, or `linux64` for 64-bit Linux (Double Commander).
+Windows packages contain `s3cmd.wfx` (32-bit) or `s3cmd.wfx64` (64-bit), `pluginst.inf`, this README, and icon licenses.
+Linux packages contain `s3cmd.wfx`, this README, and icon licenses.
+
+In Total Commander on Windows:
 
 1. Open the release ZIP in Total Commander.
 2. Accept the plugin installation prompt from `pluginst.inf`.
 
-You can also install the plugin manually:
+You can also install the plugin manually in Total Commander or Double Commander:
 
 1. Extract the release ZIP.
-2. Open Configuration > Options > Plugins in Total Commander.
+2. Open Configuration > Options > Plugins.
 3. Select File system plugins (.WFX).
-4. Select Configure.
-5. Add `s3cmd.wfx` for 32-bit Total Commander or `s3cmd.wfx64` for 64-bit Total Commander.
+4. Select Configure (Total Commander) or Add (Double Commander).
+5. Add `s3cmd.wfx` (32-bit Windows or Linux) or `s3cmd.wfx64` (64-bit Windows).
 
 ## Configure AWS access
 
@@ -153,8 +156,8 @@ This setting does not override `AWS_EC2_METADATA_DISABLED=true`.
 
 ## Build
 
-The project requires Windows, CMake 3.24 or newer, Ninja, and a Visual Studio C++ toolchain.
-The checked-in presets select the compiler, platform, and build type.
+The project requires CMake 3.24 or newer, Ninja, and a C++20 compiler (MSVC or Clang on Windows; GCC or Clang on Linux).
+The checked-in presets select the compiler, platform, and build type (`msvc-*`, `clang-windows-*`, `gcc-*`, and `clang-*`).
 You can add a package manager with a local preset. For vcpkg, you can also pass its toolchain directly.
 
 For reusable combinations, create `CMakeUserPresets.json` in the project root. For example:
@@ -172,22 +175,30 @@ For reusable combinations, create `CMakeUserPresets.json` in the project root. F
       "inherits": ["msvc-debug", ":vcpkg"]
     },
     {
+      "name": "gcc-release-vcpkg",
+      "inherits": ["gcc-release", ":vcpkg"]
+    },
+    {
+      "name": "gcc-debug-vcpkg",
+      "inherits": ["gcc-debug", ":vcpkg"]
+    },
+    {
       "name": "msvc-release-conan",
       "inherits": ["msvc-release", ":conan"]
     },
     {
-      "name": "msvc-debug-conan",
-      "inherits": ["msvc-debug", ":conan"]
+      "name": "gcc-release-conan",
+      "inherits": ["gcc-release", ":conan"]
     }
   ]
 }
 ```
 
-You can combine another compiler preset with either package-manager preset in the same way.
+You can combine any compiler preset with either package-manager preset in the same way.
 
 ### Build with vcpkg
 
-You do not need a combined preset for vcpkg. Set `VCPKG_ROOT` in a Visual Studio developer shell:
+You do not need a combined preset for vcpkg. On Windows, set `VCPKG_ROOT` in a Visual Studio developer shell:
 
 ```powershell
 $env:VCPKG_ROOT = "C:\src\vcpkg"
@@ -195,27 +206,35 @@ cmake --preset msvc-release --toolchain "$env:VCPKG_ROOT/scripts/buildsystems/vc
 cmake --build build/msvc-release --target package
 ```
 
-If you prefer a shorter, reusable configure command, use `msvc-release-vcpkg` from the earlier example.
+On Linux:
+
+```bash
+export VCPKG_ROOT=/path/to/vcpkg
+cmake --preset gcc-release --toolchain "$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+cmake --build build/gcc-release --target package
+```
+
+If you prefer a shorter, reusable configure command, use a combined preset such as `msvc-release-vcpkg` or `gcc-release-vcpkg` from the earlier example.
 
 ### Build with Conan
 
-Install Conan 2.0.5 or newer. Create its default profile once. Then run the local preset:
+Install Conan 2.0.5 or newer. Create its default profile once. Then run a local preset (for example `msvc-release-conan` on Windows or `gcc-release-conan` on Linux):
 
-```powershell
+```bash
 python -m pip install "conan>=2.0.5"
 conan profile detect --force
-cmake --preset msvc-release-conan
-cmake --build build/msvc-release-conan --target package
+cmake --preset gcc-release-conan
+cmake --build build/gcc-release-conan --target package
 ```
 
 The CMake Conan provider installs the dependencies from `conanfile.txt` and builds missing packages.
 
 ### Run the unit tests
 
-This example passes the vcpkg toolchain directly to the checked-in debug preset:
+Pass the vcpkg toolchain to a debug preset (`msvc-debug` on Windows or `gcc-debug` / `clang-debug` on Linux):
 
-```powershell
-cmake --preset msvc-debug --toolchain "$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
-cmake --build build/msvc-debug
-ctest --test-dir build/msvc-debug -L unit --output-on-failure
+```bash
+cmake --preset gcc-debug --toolchain "$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+cmake --build build/gcc-debug
+ctest --test-dir build/gcc-debug -L unit --output-on-failure
 ```
