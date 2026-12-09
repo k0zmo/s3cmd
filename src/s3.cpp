@@ -492,7 +492,7 @@ bool register_existing_bucket(const RemotePath& path)
     {
         {
             AwsLease lease;
-            const Aws::S3::S3ClientConfiguration configuration{path.profile.c_str(), true};
+            const Aws::S3::S3ClientConfiguration configuration{path.profile.c_str(), !imds_enabled};
             region = configuration.region;
         }
         if (plugin_host->is_notify_message_box_available())
