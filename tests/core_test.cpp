@@ -155,6 +155,29 @@ TEST_CASE("Download commit preserves an unexpected destination", "[unit]")
     CHECK_FALSE(std::filesystem::exists(resume.download_path()));
 }
 
+TEST_CASE("Atomic file writes create parents, replace targets, and clean up temp files", "[unit]")
+{
+    auto& config = temporary_config();
+    const auto target = config.root / u"nested" / u"state.toml";
+    auto temp = target;
+    temp += ".tmp";
+
+    REQUIRE(s3cmd::write_file_atomically(target, "first\n"));
+    CHECK(read_file(target) == "first\n");
+    CHECK_FALSE(std::filesystem::exists(temp));
+
+    REQUIRE(s3cmd::write_file_atomically(target, "second\n"));
+    CHECK(read_file(target) == "second\n");
+    CHECK_FALSE(std::filesystem::exists(temp));
+
+    const auto blocked = config.root / u"blocked";
+    auto blocked_temp = blocked;
+    blocked_temp += ".tmp";
+    std::filesystem::create_directories(blocked);
+    CHECK_FALSE(s3cmd::write_file_atomically(blocked, "content"));
+    CHECK_FALSE(std::filesystem::exists(blocked_temp));
+}
+
 TEST_CASE("Plugin initialization prunes invalid resume entries", "[unit]")
 {
     auto& config = temporary_config();
@@ -1074,12 +1097,14 @@ TEST_CASE("bucket registry only unregisters registered buckets", "[unit]")
 
     REQUIRE(profile.register_bucket("private-bucket", "eu-central-1"));
 
-    std::ifstream file(ini.path);
-    REQUIRE(file);
-    bool found_profile_buckets{};
-    for (std::string line; std::getline(file, line);)
-        found_profile_buckets |= line == "[profiles.work.buckets]";
-    CHECK(found_profile_buckets);
+    {
+        std::ifstream file(ini.path);
+        REQUIRE(file);
+        bool found_profile_buckets{};
+        for (std::string line; std::getline(file, line);)
+            found_profile_buckets |= line == "[profiles.work.buckets]";
+        CHECK(found_profile_buckets);
+    }
 
     s3cmd::reset_config();
 

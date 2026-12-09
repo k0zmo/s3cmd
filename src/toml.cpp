@@ -1,10 +1,12 @@
 #include "toml.hpp"
+#include "utils.hpp"
 
 #include <toml++/toml.hpp>
 
-#include <fstream>
 #include <filesystem>
+#include <fstream>
 #include <optional>
+#include <sstream>
 
 namespace s3cmd {
 
@@ -24,13 +26,11 @@ std::optional<toml::table> read_document(const std::filesystem::path& file_path)
 
 bool write_document(const toml::table& document, const std::filesystem::path& file_path)
 {
-    std::error_code ec;
-    std::filesystem::create_directories(file_path.parent_path(), ec);
-    if (ec)
+    std::ostringstream buffer;
+    buffer << document;
+    if (!buffer)
         return false;
-
-    std::ofstream output(file_path, std::ios::trunc);
-    return output && (output << document) && output.flush();
+    return write_file_atomically(file_path, buffer.str());
 }
 
 } // namespace s3cmd

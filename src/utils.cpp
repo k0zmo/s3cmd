@@ -1,10 +1,17 @@
 #include "utils.hpp"
 
+#ifdef _WIN32
+#  include <Windows.h>
+#endif
+
 #include <cstdint>
 #include <cwctype>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace s3cmd {
 
@@ -150,6 +157,61 @@ std::string to_utf8(std::u16string_view text)
     }
 
     return result;
+}
+
+bool commit_file(const std::filesystem::path& source, const std::filesystem::path& target,
+                 bool replace)
+{
+#ifdef _WIN32
+    auto flags = MOVEFILE_WRITE_THROUGH;
+    if (replace)
+        flags |= MOVEFILE_REPLACE_EXISTING;
+    return MoveFileExW(source.c_str(), target.c_str(), flags) != FALSE;
+#else
+    std::error_code ec;
+    if (replace)
+    {
+        std::filesystem::rename(source, target, ec);
+        return !ec;
+    }
+    std::filesystem::create_hard_link(source, target, ec);
+    if (ec)
+        return false;
+    std::filesystem::remove(source, ec);
+    return !ec;
+#endif
+}
+
+bool write_file_atomically(const std::filesystem::path& path, std::string_view content)
+{
+    std::error_code ec;
+    if (const auto parent = path.parent_path(); !parent.empty())
+    {
+        std::filesystem::create_directories(parent, ec);
+        if (ec)
+            return false;
+    }
+
+    auto temporary = path;
+    temporary += ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output)
+            return false;
+        output.write(content.data(), static_cast<std::streamsize>(content.size()));
+        output.close();
+        if (!output)
+        {
+            std::filesystem::remove(temporary, ec);
+            return false;
+        }
+    }
+
+    if (commit_file(temporary, path, /*replace=*/true))
+        return true;
+
+    std::filesystem::remove(temporary, ec);
+    return false;
 }
 
 } // namespace s3cmd

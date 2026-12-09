@@ -165,14 +165,7 @@ Aws::SSOOIDC::Model::RegisterClientResult
                             .WithString("clientId", clientId)
                             .WithString("clientSecret", clientSecret)
                             .WithInt64("clientSecretExpiresAt", clientSecretExpiresAt);
-    std::error_code error;
-    std::filesystem::create_directories(cache_directory, error);
-    if (error)
-        throw SsoLoginFailed("Cannot create the AWS SSO registration cache directory");
-    std::ofstream output(path, std::ios::trunc);
-    output << cached.View().WriteCompact();
-    output.close();
-    if (!output)
+    if (!write_file_atomically(path, cached.View().WriteCompact()))
         throw SsoLoginFailed("Cannot write the AWS SSO client registration cache");
     return result;
 }

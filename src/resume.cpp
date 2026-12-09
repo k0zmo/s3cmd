@@ -10,10 +10,6 @@
 #include <system_error>
 #include <vector>
 
-#ifdef _WIN32
-#  include <Windows.h>
-#endif
-
 namespace s3cmd {
 
 namespace {
@@ -26,42 +22,6 @@ const std::filesystem::path& resume_path()
 {
     static const auto value = config_directory_path() / "resume.toml";
     return value;
-}
-
-bool commit_file(const std::filesystem::path& source, const std::filesystem::path& target,
-                 bool replace)
-{
-#ifdef _WIN32
-    auto flags = MOVEFILE_WRITE_THROUGH;
-    if (replace)
-        flags |= MOVEFILE_REPLACE_EXISTING;
-    return MoveFileExW(source.c_str(), target.c_str(), flags);
-#else
-    std::error_code ec;
-    if (replace)
-    {
-        std::filesystem::rename(source, target, ec);
-        return !ec;
-    }
-    std::filesystem::create_hard_link(source, target, ec);
-    if (ec)
-        return false;
-    std::filesystem::remove(source, ec);
-    return !ec;
-#endif
-}
-
-bool write_resume_document(const toml::table& document)
-{
-    auto temporary = resume_path();
-    temporary += ".tmp";
-    if (!write_document(document, temporary))
-        return false;
-    if (commit_file(temporary, resume_path(), true))
-        return true;
-    std::error_code ignored;
-    std::filesystem::remove(temporary, ignored);
-    return false;
 }
 
 std::string resume_key(const std::filesystem::path& path)
@@ -144,7 +104,7 @@ try
     else
     {
         // Just update it
-        write_resume_document(*document);
+        write_document(*document, resume_path());
     }
 }
 catch (...)
@@ -226,7 +186,7 @@ try
                                 toml::table{{"remote", remote_},
                                             {"etag", record.etag},
                                             {"size", static_cast<std::int64_t>(record.size)}});
-    return write_resume_document(document);
+    return write_document(document, resume_path());
 }
 catch (...)
 {
@@ -247,7 +207,7 @@ try
         std::filesystem::remove(resume_path(), ec);
         return !ec;
     }
-    return write_resume_document(*document);
+    return write_document(*document, resume_path());
 }
 catch (...)
 {

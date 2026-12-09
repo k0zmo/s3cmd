@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cstddef>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,6 +15,10 @@ int ncaseicmp(const char16_t* lhs, const char16_t* rhs, std::size_t count);
 
 std::u16string to_utf16(std::string_view text);
 std::string to_utf8(std::u16string_view text);
+
+bool commit_file(const std::filesystem::path& source, const std::filesystem::path& target,
+                 bool replace);
+bool write_file_atomically(const std::filesystem::path& path, std::string_view content);
 
 template <typename T>
 std::optional<T> parse_number(std::string_view text)
