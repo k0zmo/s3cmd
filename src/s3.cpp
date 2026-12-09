@@ -377,9 +377,10 @@ public:
     {
         request.SetHeadersReceivedEventHandler(
             [this, resume](const Aws::Http::HttpRequest*, Aws::Http::HttpResponse* response) {
-                response_error_ = static_cast<int>(response->GetResponseCode()) >= 300;
+                const bool response_error = static_cast<int>(response->GetResponseCode()) >= 300;
+                response_error_ = response_error;
                 // Trust a 206 range body. Add validation of Content-Range if endpoints prove unreliable.
-                invalid_range_ = resume && !response_error_ &&
+                invalid_range_ = resume && !response_error &&
                                  response->GetResponseCode() !=
                                      Aws::Http::HttpResponseCode::PARTIAL_CONTENT;
             });
@@ -405,8 +406,8 @@ public:
     }
 
     bool is_canceled() const { return canceled_.load(); }
-    bool has_response_error() const { return response_error_; }
-    bool has_invalid_range() const { return invalid_range_; }
+    bool has_response_error() const { return response_error_.load(); }
+    bool has_invalid_range() const { return invalid_range_.load(); }
 
     template <typename Outcome>
     Outcome wait(std::future<Outcome> future)
@@ -443,12 +444,16 @@ private:
           transferred_{transferred},
           percent_{transfer_percent(transferred, total)}
     {
-        request.SetRequestRetryHandler(
-            [this](const Aws::AmazonWebServiceRequest&) { transferred_ = initial_transferred_; });
+        request.SetRequestRetryHandler([this](const Aws::AmazonWebServiceRequest&) {
+            std::scoped_lock lock(pause_mutex_);
+            transferred_ = initial_transferred_;
+            response_error_ = false;
+            invalid_range_ = false;
+        });
         request.SetContinueRequestHandler(
             [this](const Aws::Http::HttpRequest*) {
                 std::scoped_lock lock(pause_mutex_);
-                return !canceled_.load() && !invalid_range_;
+                return !canceled_.load() && !invalid_range_.load();
             });
     }
 
@@ -472,8 +477,8 @@ private:
     std::atomic<int> percent_{};
     std::mutex pause_mutex_;
     std::atomic<bool> canceled_{};
-    bool response_error_{};
-    bool invalid_range_{};
+    std::atomic<bool> response_error_{};
+    std::atomic<bool> invalid_range_{};
 };
 
 bool register_existing_bucket(const RemotePath& path)
