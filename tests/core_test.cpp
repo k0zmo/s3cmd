@@ -740,9 +740,44 @@ TEST_CASE("UTF-16 strings preserve Unicode and reject malformed encoding", "[uni
     CHECK(s3cmd::to_utf16("").empty());
     CHECK(s3cmd::to_utf8(u"").empty());
     CHECK(s3cmd::to_utf8(s3cmd::to_utf16(std::string("a\0b", 3))) == std::string("a\0b", 3));
-    CHECK_THROWS_AS(s3cmd::to_utf16("\xc0\xaf"), std::runtime_error);
+
+    // Boundary code points across 1-, 2-, 3-, and 4-byte UTF-8 ranges.
+    const std::u16string boundaries16 = u"\u007f\u0080\u07ff\u0800\ud7ff\ue000\uffff\U00010000\U0010ffff";
+    const std::string boundaries8 =
+        "\x7f"
+        "\xc2\x80"
+        "\xdf\xbf"
+        "\xe0\xa0\x80"
+        "\xed\x9f\xbf"
+        "\xee\x80\x80"
+        "\xef\xbf\xbf"
+        "\xf0\x90\x80\x80"
+        "\xf4\x8f\xbf\xbf";
+    CHECK(s3cmd::to_utf16(boundaries8) == boundaries16);
+    CHECK(s3cmd::to_utf8(boundaries16) == boundaries8);
+
+    // Malformed UTF-8: overlong, surrogates, > U+10FFFF, stray continuation, truncated.
+    for (const std::string_view bad : {std::string_view{"\xc0\xaf"},
+                                       std::string_view{"\xc1\xbf"},
+                                       std::string_view{"\xe0\x9f\xbf"},
+                                       std::string_view{"\xed\xa0\x80"},
+                                       std::string_view{"\xed\xbf\xbf"},
+                                       std::string_view{"\xf0\x8f\xbf\xbf"},
+                                       std::string_view{"\xf4\x90\x80\x80"},
+                                       std::string_view{"\x80"},
+                                       std::string_view{"\xc2"},
+                                       std::string_view{"\xe2\x82"},
+                                       std::string_view{"\xf0\x9f\x9a"},
+                                       std::string_view{"\xf5\x80\x80\x80"}})
+    {
+        CHECK_THROWS_AS(s3cmd::to_utf16(bad), std::runtime_error);
+    }
+
+    // Malformed UTF-16: unpaired high/low surrogates and high surrogate without low surrogate.
     CHECK_THROWS_AS(s3cmd::to_utf8(std::u16string(1, 0xd800)), std::runtime_error);
     CHECK_THROWS_AS(s3cmd::to_utf8(std::u16string(1, 0xdc00)), std::runtime_error);
+    CHECK_THROWS_AS(s3cmd::to_utf8(std::u16string{0xd800, u'a'}), std::runtime_error);
+    CHECK_THROWS_AS(s3cmd::to_utf8(std::u16string{0xd800, 0xd800}), std::runtime_error);
 }
 
 TEST_CASE("UTF-16 comparisons respect case, length, and terminators", "[unit]")

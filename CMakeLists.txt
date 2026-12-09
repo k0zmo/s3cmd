@@ -40,9 +40,6 @@ endif()
 find_package(tomlplusplus CONFIG REQUIRED)
 find_package(httplib CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
-if(NOT WIN32)
-    find_package(Iconv REQUIRED)
-endif()
 
 add_library(s3cmd-core STATIC
     src/fsplugin.h
@@ -109,7 +106,6 @@ else()
         src/doublecmd/properties.lfm
     )
     target_include_directories(s3cmd-core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    target_link_libraries(s3cmd-core PUBLIC Iconv::Iconv)
 endif()
 
 add_library(s3cmd MODULE
