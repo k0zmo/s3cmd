@@ -1,6 +1,9 @@
 #include "bucket_creation.hpp"
 
 #include <algorithm>
+#include <exception>
+#include <utility>
+
 #include <fmt/format.h>
 
 namespace s3cmd {
@@ -73,6 +76,59 @@ std::string validate_bucket_name(std::string_view prefix, const BucketCreationOp
     }
 
     return {};
+}
+
+BucketCreationController::BucketCreationController(std::string_view prefix,
+                                                   std::string_view region,
+                                                   AccountIdLookupFn lookup_account)
+    : prefix_(prefix),
+      options_{{}, std::string(region), false, {}},
+      lookup_account_(std::move(lookup_account))
+{
+}
+
+bool BucketCreationController::needs_account_lookup() const noexcept
+{
+    return options_.account_regional && options_.account_id.empty() && !looking_up_;
+}
+
+BucketCreationController::ViewState BucketCreationController::update(std::string prefix,
+                                                                     std::string region,
+                                                                     bool account_regional)
+{
+    prefix_ = std::move(prefix);
+    if (region != options_.region)
+        lookup_error_.clear();
+    options_.region = std::move(region);
+    options_.account_regional = account_regional;
+    options_.bucket_name = build_bucket_name(prefix_, options_);
+
+    auto preview = options_.account_regional && options_.account_id.empty()
+                       ? std::string("Account ID unavailable")
+                       : options_.bucket_name;
+    auto error = options_.account_regional && !lookup_error_.empty()
+                     ? lookup_error_
+                     : validate_bucket_name(prefix_, options_);
+    const bool valid = error.empty();
+    return {std::move(preview), std::move(error), valid};
+}
+
+void BucketCreationController::lookup_account()
+{
+    if (!needs_account_lookup())
+        return;
+
+    looking_up_ = true;
+    lookup_error_.clear();
+    try
+    {
+        options_.account_id = lookup_account_(options_.region);
+    }
+    catch (const std::exception& error)
+    {
+        lookup_error_ = error.what();
+    }
+    looking_up_ = false;
 }
 
 } // namespace s3cmd

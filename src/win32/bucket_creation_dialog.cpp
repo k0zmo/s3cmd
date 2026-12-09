@@ -5,6 +5,7 @@
 
 #include <array>
 #include <stdexcept>
+#include <utility>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
@@ -14,9 +15,7 @@ BucketCreationDialog::BucketCreationDialog(
     std::string_view prefix,
     std::string_view region,
     AccountIdLookupFn lookup_account)
-    : prefix_(prefix),
-      options_{{}, std::string(region), false, {}},
-      lookup_account_(std::move(lookup_account))
+    : controller_(prefix, region, std::move(lookup_account))
 {
 }
 
@@ -25,40 +24,29 @@ void BucketCreationDialog::update(HWND dialog)
     const auto prefix_control = GetDlgItem(dialog, IDC_BUCKET_PREFIX);
     std::u16string prefix(GetWindowTextLengthW(prefix_control) + 1, u'\0');
     GetWindowTextW(prefix_control, win32_string(prefix.data()), static_cast<int>(prefix.size()));
-    prefix_ = to_utf8(prefix.c_str());
     std::array<char16_t, 65> region{};
-    GetDlgItemTextW(dialog, IDC_BUCKET_REGION, win32_string(region.data()), static_cast<int>(region.size()));
-    options_.region = to_utf8(region.data());
-    options_.account_regional = SendDlgItemMessageW(dialog, IDC_BUCKET_NAMESPACE, CB_GETCURSEL, 0, 0) == 1;
-    auto name = options_.account_regional && options_.account_id.empty() ?
-        std::string("Account ID unavailable") : build_bucket_name(prefix_, options_);
-    SetDlgItemTextW(dialog, IDC_BUCKET_PREVIEW, win32_string(to_utf16(name).c_str()));
-    const auto error = options_.account_regional && !lookup_error_.empty()
-                           ? lookup_error_
-                           : validate_bucket_name(prefix_, options_);
-    SetDlgItemTextW(dialog, IDC_BUCKET_ERROR, win32_string(to_utf16(error).c_str()));
-    EnableWindow(GetDlgItem(dialog, IDOK), error.empty());
+    GetDlgItemTextW(dialog, IDC_BUCKET_REGION, win32_string(region.data()),
+                    static_cast<int>(region.size()));
+    const bool account_regional =
+        SendDlgItemMessageW(dialog, IDC_BUCKET_NAMESPACE, CB_GETCURSEL, 0, 0) == 1;
 
-    options_.bucket_name = std::move(name);
+    const auto state =
+        controller_.update(to_utf8(prefix.c_str()), to_utf8(region.data()), account_regional);
+    SetDlgItemTextW(dialog, IDC_BUCKET_PREVIEW, win32_string(to_utf16(state.preview).c_str()));
+    SetDlgItemTextW(dialog, IDC_BUCKET_ERROR, win32_string(to_utf16(state.error).c_str()));
+    EnableWindow(GetDlgItem(dialog, IDOK), state.valid);
 }
 
 void BucketCreationDialog::lookup_account(HWND dialog)
 {
-    if (!options_.account_regional || !options_.account_id.empty())
+    if (!controller_.needs_account_lookup())
         return;
 
-    lookup_error_.clear();
     SetDlgItemTextW(dialog, IDC_BUCKET_ERROR, win32_string(u"Looking up the AWS account ID..."));
+    EnableWindow(GetDlgItem(dialog, IDOK), FALSE);
     UpdateWindow(dialog);
     const auto cursor = SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_WAIT)));
-    try
-    {
-        options_.account_id = lookup_account_(options_.region);
-    }
-    catch (const std::exception& error)
-    {
-        lookup_error_ = error.what();
-    }
+    controller_.lookup_account();
     SetCursor(cursor);
 }
 
@@ -69,7 +57,8 @@ INT_PTR CALLBACK BucketCreationDialog::dialog_proc(HWND dialog, UINT message, WP
     if (message == WM_INITDIALOG)
     {
         state = reinterpret_cast<BucketCreationDialog*>(lparam);
-        SetDlgItemTextW(dialog, IDC_BUCKET_PREFIX, win32_string(to_utf16(state->prefix_).c_str()));
+        SetDlgItemTextW(dialog, IDC_BUCKET_PREFIX,
+                        win32_string(to_utf16(state->controller_.prefix()).c_str()));
         SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
         SendDlgItemMessageW(dialog, IDC_BUCKET_NAMESPACE, CB_ADDSTRING, 0,
                             reinterpret_cast<LPARAM>(u"Global"));
@@ -82,12 +71,13 @@ INT_PTR CALLBACK BucketCreationDialog::dialog_proc(HWND dialog, UINT message, WP
                                 reinterpret_cast<LPARAM>(to_utf16(region).c_str()));
         }
         SendDlgItemMessageW(dialog, IDC_BUCKET_REGION, CB_LIMITTEXT, 63, 0);
-        SetDlgItemTextW(dialog, IDC_BUCKET_REGION, win32_string(to_utf16(state->options_.region).c_str()));
+        SetDlgItemTextW(dialog, IDC_BUCKET_REGION,
+                        win32_string(to_utf16(state->controller_.options().region).c_str()));
         state->update(dialog);
         return TRUE;
     }
 
-    if (!state || message != WM_COMMAND)
+    if (!state || message != WM_COMMAND || state->controller_.is_looking_up())
         return FALSE;
 
     switch (LOWORD(wparam))
@@ -156,7 +146,7 @@ std::optional<BucketCreationOptions> BucketCreationDialog::show()
         throw std::runtime_error("Cannot open the Create bucket dialog.");
     if (result != IDOK)
         return std::nullopt;
-    return options_;
+    return controller_.options();
 }
 
 } // namespace s3cmd

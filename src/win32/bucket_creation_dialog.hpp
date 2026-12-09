@@ -4,9 +4,7 @@
 
 #include <Windows.h>
 
-#include <functional>
 #include <optional>
-#include <string>
 #include <string_view>
 
 namespace s3cmd {
@@ -14,7 +12,7 @@ namespace s3cmd {
 class BucketCreationDialog
 {
 public:
-    using AccountIdLookupFn = std::function<std::string(std::string_view)>;
+    using AccountIdLookupFn = BucketCreationController::AccountIdLookupFn;
 
     BucketCreationDialog(std::string_view prefix,
                          std::string_view region,
@@ -28,10 +26,8 @@ private:
     void update(HWND dialog);
     void lookup_account(HWND dialog);
 
-    std::string prefix_;
-    BucketCreationOptions options_;
-    AccountIdLookupFn lookup_account_;
-    std::string lookup_error_;
+private:
+    BucketCreationController controller_;
 };
 
 } // namespace s3cmd

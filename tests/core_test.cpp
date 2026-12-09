@@ -4,6 +4,7 @@
 #include "core.hpp"
 #include "fsplugin.h"
 #include "object_metadata.hpp"
+#include "properties.hpp"
 #include "resume.hpp"
 #include "utils.hpp"
 #include "test_helpers.hpp"
@@ -1656,4 +1657,69 @@ TEST_CASE("expired SSO profiles require supported login configuration", "[unit]"
     CHECK(s3cmd::find_first(path, &entry) == INVALID_HANDLE_VALUE);
     CHECK(request_count == 2);
     request_accept = true;
+}
+
+TEST_CASE("PropertiesController coordinates preparation, async workers, and close", "[unit]")
+{
+    s3cmd::S3Properties initial;
+    initial.kind = s3cmd::PropertiesKind::object;
+    initial.address = "s3://bucket/file.txt";
+
+    bool prepared{};
+    std::atomic<bool> load_started{};
+    s3cmd::PropertiesController controller(
+        initial,
+        [&](s3cmd::S3Properties& state) {
+            prepared = true;
+            state.region = "eu-central-1";
+        },
+        [&](s3cmd::S3Properties state, const std::atomic<bool>& stop) {
+            load_started = true;
+            while (!stop)
+                std::this_thread::yield();
+            state.tag_status = "No tags.";
+            return state;
+        },
+        [](unsigned seconds) { return "https://example.test/" + std::to_string(seconds); });
+
+    CHECK(controller.display_region() == "Unknown");
+    CHECK(controller.show_tags());
+    CHECK(controller.show_sharing());
+    CHECK_FALSE(controller.can_sign());
+    CHECK_FALSE(controller.start_signing(1));
+
+    controller.start_loading();
+    CHECK(prepared);
+    CHECK(controller.display_region() == "eu-central-1");
+    CHECK(controller.can_sign());
+    CHECK_FALSE(controller.start_signing(-1));
+    CHECK_FALSE(controller.start_signing(3));
+    REQUIRE(controller.start_signing(1));
+    CHECK(controller.link_status() == "Generating link...");
+    CHECK_FALSE(controller.can_sign());
+
+    s3cmd::PropertiesController::PollResult result{};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!result.link_changed && std::chrono::steady_clock::now() < deadline)
+    {
+        result = controller.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(result.link_changed);
+    CHECK(controller.link_url() == "https://example.test/3600");
+    CHECK(controller.link_status() == "Link generated.");
+    CHECK(controller.can_sign());
+
+    controller.clear_link();
+    CHECK(controller.link_url().empty());
+    CHECK(controller.link_status().empty());
+
+    while (!load_started && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    controller.request_close();
+    CHECK_FALSE(controller.can_sign());
+    while (!controller.poll().ready_to_close && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(controller.can_close());
+    controller.finish_work();
 }

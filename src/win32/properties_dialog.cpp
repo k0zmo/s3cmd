@@ -5,9 +5,10 @@
 
 #include <commctrl.h>
 
-#include <chrono>
 #include <cstring>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
@@ -15,9 +16,8 @@ namespace s3cmd {
 
 namespace {
 constexpr UINT start_loading = WM_APP + 1;
-constexpr unsigned expirations[] = {900, 3600, 86400};
 
-void set_text(HWND dialog, int control, const std::string& text)
+void set_text(HWND dialog, int control, std::string_view text)
 {
     SetDlgItemTextW(dialog, control, win32_string(to_utf16(text).c_str()));
 }
@@ -25,33 +25,32 @@ void set_text(HWND dialog, int control, const std::string& text)
 
 PropertiesDialog::PropertiesDialog(S3Properties properties, PrepareFn prepare, LoadFn load,
                                    PresignFn presign)
-    : properties_(std::move(properties)),
-      prepare_(std::move(prepare)),
-      load_(std::move(load)),
-      presign_(std::move(presign))
+    : controller_(std::move(properties), std::move(prepare), std::move(load), std::move(presign))
 {
 }
 
 void PropertiesDialog::update(HWND dialog)
 {
-    const bool prefix = properties_.kind == PropertiesKind::prefix;
-    const bool sharing = properties_.kind == PropertiesKind::object;
+    const auto& properties = controller_.properties();
+    const bool show_tags = controller_.show_tags();
+    const bool show_sharing = controller_.show_sharing();
     for (const auto control :
          {IDC_PROPERTIES_TAG_GROUP, IDC_PROPERTIES_TAGS, IDC_PROPERTIES_TAG_STATUS})
     {
-        ShowWindow(GetDlgItem(dialog, control), prefix ? SW_HIDE : SW_SHOW);
+        ShowWindow(GetDlgItem(dialog, control), show_tags ? SW_SHOW : SW_HIDE);
     }
     for (const auto control :
          {IDC_PROPERTIES_LINK_GROUP, IDC_PROPERTIES_EXPIRY_LABEL, IDC_PROPERTIES_EXPIRY,
           IDC_PROPERTIES_GENERATE, IDC_PROPERTIES_URL, IDC_PROPERTIES_COPY_URL,
           IDC_PROPERTIES_LINK_STATUS, IDC_PROPERTIES_WARNING})
     {
-        ShowWindow(GetDlgItem(dialog, control), sharing ? SW_SHOW : SW_HIDE);
+        ShowWindow(GetDlgItem(dialog, control), show_sharing ? SW_SHOW : SW_HIDE);
     }
 
-    RECT bounds{0, 0, 410, prefix ? 130 : sharing ? 318 : 218};
+    const int height = !show_tags ? 130 : show_sharing ? 318 : 218;
+    RECT bounds{0, 0, 410, height};
     MapDialogRect(dialog, &bounds);
-    RECT close_bounds{347, (prefix ? 130 : sharing ? 318 : 218) - 21, 403, 0};
+    RECT close_bounds{347, height - 21, 403, 0};
     MapDialogRect(dialog, &close_bounds);
     SetWindowPos(GetDlgItem(dialog, IDCANCEL), nullptr, close_bounds.left, close_bounds.top, 0, 0,
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -60,14 +59,16 @@ void PropertiesDialog::update(HWND dialog)
     SetWindowPos(dialog, nullptr, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 
-    set_text(dialog, IDC_PROPERTIES_ADDRESS, properties_.address);
-    set_text(dialog, IDC_PROPERTIES_REGION,
-             properties_.region.empty() ? "Unknown" : properties_.region);
-    set_text(dialog, IDC_PROPERTIES_DETAILS, properties_.details);
-    set_text(dialog, IDC_PROPERTIES_TAG_STATUS, properties_.tag_status);
+    set_text(dialog, IDC_PROPERTIES_ADDRESS, properties.address);
+    set_text(dialog, IDC_PROPERTIES_REGION, controller_.display_region());
+    set_text(dialog, IDC_PROPERTIES_DETAILS, properties.details);
+    set_text(dialog, IDC_PROPERTIES_TAG_STATUS, properties.tag_status);
+    set_text(dialog, IDC_PROPERTIES_URL, controller_.link_url());
+    set_text(dialog, IDC_PROPERTIES_LINK_STATUS, controller_.link_status());
+
     const auto list = GetDlgItem(dialog, IDC_PROPERTIES_TAGS);
     ListView_DeleteAllItems(list);
-    for (const auto& [key, value] : properties_.tags)
+    for (const auto& [key, value] : properties.tags)
     {
         auto wide_key = to_utf16(key);
         auto wide_value = to_utf16(value);
@@ -80,10 +81,11 @@ void PropertiesDialog::update(HWND dialog)
         item.pszText = win32_string(wide_value.data());
         SendMessageW(list, LVM_SETITEMTEXTW, row, reinterpret_cast<LPARAM>(&item));
     }
-    const bool can_sign =
-        prepared_ && properties_.kind == PropertiesKind::object && !closing_ && !signing_.valid();
+
+    const bool can_sign = controller_.can_sign();
     EnableWindow(GetDlgItem(dialog, IDC_PROPERTIES_GENERATE), can_sign);
     EnableWindow(GetDlgItem(dialog, IDC_PROPERTIES_EXPIRY), can_sign);
+    EnableWindow(GetDlgItem(dialog, IDC_PROPERTIES_COPY_URL), !controller_.link_url().empty());
 }
 
 void PropertiesDialog::copy(HWND dialog, int control)
@@ -122,44 +124,17 @@ void PropertiesDialog::copy(HWND dialog, int control)
 
 void PropertiesDialog::poll(HWND dialog)
 {
-    using namespace std::chrono_literals;
-    if (loading_.valid() && loading_.wait_for(0s) == std::future_status::ready)
-    {
-        try
-        {
-            properties_ = loading_.get();
-        }
-        catch (const std::exception& error)
-        {
-            properties_.details = error.what();
-            properties_.tag_status = "Tags unavailable.";
-        }
+    const auto result = controller_.poll();
+    if (result.properties_changed || result.link_changed)
         update(dialog);
-    }
-    if (signing_.valid() && signing_.wait_for(0s) == std::future_status::ready)
-    {
-        try
-        {
-            const auto url = signing_.get();
-            set_text(dialog, IDC_PROPERTIES_URL, url);
-            EnableWindow(GetDlgItem(dialog, IDC_PROPERTIES_COPY_URL), !url.empty());
-            SetDlgItemTextW(dialog, IDC_PROPERTIES_LINK_STATUS, win32_string(u"Link generated."));
-        }
-        catch (const std::exception& error)
-        {
-            set_text(dialog, IDC_PROPERTIES_LINK_STATUS, error.what());
-        }
-        update(dialog);
-    }
-    if (closing_ && !loading_.valid() && !signing_.valid())
+    if (result.ready_to_close)
         EndDialog(dialog, IDCANCEL);
 }
 
 void PropertiesDialog::close(HWND dialog)
 {
     // Keep the dialog and SDK alive until cancellation finishes, while pumping UI messages.
-    closing_ = true;
-    cancelled_ = true;
+    controller_.request_close();
     SetWindowTextW(dialog, win32_string(u"S3 Properties - Closing..."));
     EnableWindow(GetDlgItem(dialog, IDCANCEL), FALSE);
     update(dialog);
@@ -193,8 +168,8 @@ INT_PTR CALLBACK PropertiesDialog::dialog_proc(HWND dialog, UINT message, WPARAM
                 SendDlgItemMessageW(dialog, IDC_PROPERTIES_EXPIRY, CB_ADDSTRING, 0,
                                     reinterpret_cast<LPARAM>(expiry));
             }
-            SendDlgItemMessageW(dialog, IDC_PROPERTIES_EXPIRY, CB_SETCURSEL, 1, 0);
-            EnableWindow(GetDlgItem(dialog, IDC_PROPERTIES_COPY_URL), FALSE);
+            SendDlgItemMessageW(dialog, IDC_PROPERTIES_EXPIRY, CB_SETCURSEL,
+                                static_cast<WPARAM>(default_link_expiry_index), 0);
             state->update(dialog);
             if (!SetTimer(dialog, 1, 50, nullptr))
                 throw std::runtime_error("Cannot start the properties timer.");
@@ -203,17 +178,12 @@ INT_PTR CALLBACK PropertiesDialog::dialog_proc(HWND dialog, UINT message, WPARAM
         }
         if (!state)
             return FALSE;
-        if (message == start_loading && !state->closing_)
+        if (message == start_loading && !state->controller_.is_closing())
         {
             RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
-            // Credential refresh and SSO prompts must run on the host's UI thread.
-            state->prepare_(state->properties_);
-            state->prepared_ = true;
+            state->controller_.start_loading();
             state->update(dialog);
-            state->loading_ =
-                std::async(std::launch::async, [state, properties = state->properties_]() mutable {
-                    return state->load_(std::move(properties), state->cancelled_);
-                });
+            state->poll(dialog);
             return TRUE;
         }
         if (message == WM_TIMER && wparam == 1)
@@ -246,38 +216,27 @@ INT_PTR CALLBACK PropertiesDialog::dialog_proc(HWND dialog, UINT message, WPARAM
                 try
                 {
                     state->copy(dialog, IDC_PROPERTIES_URL);
-                    SetDlgItemTextW(dialog, IDC_PROPERTIES_LINK_STATUS,
-                                    win32_string(u"Link copied."));
+                    state->controller_.set_link_status("Link copied.");
                 }
                 catch (const std::exception& error)
                 {
-                    set_text(dialog, IDC_PROPERTIES_LINK_STATUS, error.what());
+                    state->controller_.set_link_status(error.what());
                 }
+                set_text(dialog, IDC_PROPERTIES_LINK_STATUS, state->controller_.link_status());
                 return TRUE;
             case IDC_PROPERTIES_EXPIRY:
                 if (HIWORD(wparam) == CBN_SELCHANGE)
                 {
-                    SetDlgItemTextW(dialog, IDC_PROPERTIES_URL, win32_string(u""));
-                    SetDlgItemTextW(dialog, IDC_PROPERTIES_LINK_STATUS, win32_string(u""));
-                    EnableWindow(GetDlgItem(dialog, IDC_PROPERTIES_COPY_URL), FALSE);
+                    state->controller_.clear_link();
+                    state->update(dialog);
                 }
                 return TRUE;
             case IDC_PROPERTIES_GENERATE:
             {
-                if (!state->prepared_ || state->properties_.kind != PropertiesKind::object ||
-                    state->closing_ || state->signing_.valid())
-                    return TRUE;
                 const auto selected =
                     SendDlgItemMessageW(dialog, IDC_PROPERTIES_EXPIRY, CB_GETCURSEL, 0, 0);
-                if (selected < 0 || selected >= 3)
-                    return TRUE;
-                SetDlgItemTextW(dialog, IDC_PROPERTIES_URL, win32_string(u""));
-                EnableWindow(GetDlgItem(dialog, IDC_PROPERTIES_COPY_URL), FALSE);
-                SetDlgItemTextW(dialog, IDC_PROPERTIES_LINK_STATUS, win32_string(u"Generating link..."));
-                state->signing_ = std::async(std::launch::async, [state, selected] {
-                    return state->presign_(expirations[selected]);
-                });
-                state->update(dialog);
+                if (state->controller_.start_signing(selected))
+                    state->update(dialog);
                 return TRUE;
             }
             }
@@ -297,11 +256,21 @@ void PropertiesDialog::show(HWND owner)
     if (!InitCommonControlsEx(&controls))
         throw std::runtime_error("Cannot initialize the properties controls.");
 
-    if (DialogBoxParamW(reinterpret_cast<HINSTANCE>(&__ImageBase), MAKEINTRESOURCEW(IDD_PROPERTIES),
-                        owner, dialog_proc, reinterpret_cast<LPARAM>(this)) == -1)
+    INT_PTR result{};
+    try
     {
-        throw std::runtime_error("Cannot open the Properties dialog.");
+        result = DialogBoxParamW(reinterpret_cast<HINSTANCE>(&__ImageBase),
+                                 MAKEINTRESOURCEW(IDD_PROPERTIES), owner, dialog_proc,
+                                 reinterpret_cast<LPARAM>(this));
     }
+    catch (...)
+    {
+        controller_.finish_work();
+        throw;
+    }
+    controller_.finish_work();
+    if (result == -1)
+        throw std::runtime_error("Cannot open the Properties dialog.");
 }
 
 } // namespace s3cmd

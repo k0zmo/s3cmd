@@ -3,8 +3,8 @@
 #include "bucket_creation.hpp"
 #include "doublecmd/extension.hpp"
 
+#include <cstdint>
 #include <exception>
-#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,7 +14,7 @@ namespace s3cmd {
 class BucketCreationDialog
 {
 public:
-    using AccountIdLookupFn = std::function<std::string(std::string_view)>;
+    using AccountIdLookupFn = BucketCreationController::AccountIdLookupFn;
 
     BucketCreationDialog(std::string_view prefix, std::string_view region,
                          AccountIdLookupFn lookup_account);
@@ -28,15 +28,12 @@ private:
     bool update(std::uintptr_t dialog);
     void lookup_account(std::uintptr_t dialog);
 
-    std::string prefix_;
-    BucketCreationOptions options_;
-    AccountIdLookupFn lookup_account_;
-    std::string lookup_error_;
+private:
+    BucketCreationController controller_;
     dc::DialogApi api_;
     std::exception_ptr failure_;
     bool initialized_{};
     bool accepted_{};
-    bool looking_up_{};
 };
 
 } // namespace s3cmd

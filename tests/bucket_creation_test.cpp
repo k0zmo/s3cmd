@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <stdexcept>
 #include <string>
 
 TEST_CASE("bucket creation validates global names and editable region codes", "[unit]")
@@ -50,4 +51,44 @@ TEST_CASE("account regional bucket validation uses the complete generated name",
         options.region = region;
         CHECK_FALSE(s3cmd::validate_bucket_name("my-bucket", options).empty());
     }
+}
+
+TEST_CASE("BucketCreationController tracks lookup errors and retries on region change", "[unit]")
+{
+    int lookups{};
+    s3cmd::BucketCreationController controller("my-bucket", "eu-central-1",
+                                               [&](std::string_view region) -> std::string {
+                                                   ++lookups;
+                                                   if (region == "eu-central-1")
+                                                       throw std::runtime_error("STS unavailable");
+                                                   return "123456789012";
+                                               });
+
+    auto state = controller.update("my-bucket", "eu-central-1", false);
+    CHECK(state.valid);
+    CHECK_FALSE(controller.needs_account_lookup());
+
+    state = controller.update("my-bucket", "eu-central-1", true);
+    CHECK_FALSE(state.valid);
+    CHECK(state.preview == "Account ID unavailable");
+    REQUIRE(controller.needs_account_lookup());
+
+    controller.lookup_account();
+    CHECK(lookups == 1);
+    state = controller.update("my-bucket", "eu-central-1", true);
+    CHECK(state.error == "STS unavailable");
+    CHECK_FALSE(state.valid);
+
+    // Changing the region clears the stale lookup error and allows a retry.
+    state = controller.update("my-bucket", "us-west-2", true);
+    CHECK(state.error != "STS unavailable");
+    REQUIRE(controller.needs_account_lookup());
+    controller.lookup_account();
+    CHECK(lookups == 2);
+    CHECK_FALSE(controller.needs_account_lookup());
+
+    state = controller.update("my-bucket", "us-west-2", true);
+    CHECK(state.valid);
+    CHECK(state.preview == "my-bucket-123456789012-us-west-2-an");
+    CHECK(controller.options().bucket_name == "my-bucket-123456789012-us-west-2-an");
 }

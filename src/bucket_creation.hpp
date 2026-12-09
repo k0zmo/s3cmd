@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -25,5 +26,37 @@ inline constexpr std::string_view bucket_regions[] = {
 
 std::string build_bucket_name(std::string_view prefix, const BucketCreationOptions& options);
 std::string validate_bucket_name(std::string_view prefix, const BucketCreationOptions& options);
+
+class BucketCreationController
+{
+public:
+    using AccountIdLookupFn = std::function<std::string(std::string_view)>;
+
+    struct ViewState
+    {
+        std::string preview;
+        std::string error;
+        bool valid{};
+    };
+
+    BucketCreationController(std::string_view prefix,
+                             std::string_view region,
+                             AccountIdLookupFn lookup_account);
+
+    const std::string& prefix() const noexcept { return prefix_; }
+    const BucketCreationOptions& options() const noexcept { return options_; }
+    bool is_looking_up() const noexcept { return looking_up_; }
+    bool needs_account_lookup() const noexcept;
+
+    ViewState update(std::string prefix, std::string region, bool account_regional);
+    void lookup_account();
+
+private:
+    std::string prefix_;
+    BucketCreationOptions options_;
+    AccountIdLookupFn lookup_account_;
+    std::string lookup_error_;
+    bool looking_up_{};
+};
 
 } // namespace s3cmd

@@ -1,25 +1,15 @@
 #include "doublecmd/properties_dialog.hpp"
 #include "properties_lfm.hpp"
 
-#include <chrono>
-#include <iterator>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 
 namespace s3cmd {
-namespace {
-
-constexpr unsigned expirations[] = {900, 3600, 86400};
-
-} // namespace
 
 PropertiesDialog::PropertiesDialog(S3Properties properties, PrepareFn prepare, LoadFn load,
-                                    PresignFn presign)
-    : properties_(std::move(properties)),
-      prepare_(std::move(prepare)),
-      load_(std::move(load)),
-      presign_(std::move(presign))
+                                   PresignFn presign)
+    : controller_(std::move(properties), std::move(prepare), std::move(load), std::move(presign))
 {
 }
 
@@ -31,86 +21,30 @@ void PropertiesDialog::set_text(std::uintptr_t dialog, const char* item, const s
 
 void PropertiesDialog::update(std::uintptr_t dialog)
 {
-    api_.send_message(dialog, "TagsGroup", dc::dm_show_item,
-                       properties_.kind != PropertiesKind::prefix, 0);
-    api_.send_message(dialog, "ShareGroup", dc::dm_show_item,
-                       properties_.kind == PropertiesKind::object, 0);
-    set_text(dialog, "PropertiesAddress", properties_.address);
-    set_text(dialog, "PropertiesRegion", properties_.region.empty() ? "Unknown" : properties_.region);
-    set_text(dialog, "PropertiesDetails", properties_.details);
-    set_text(dialog, "TagStatus", properties_.tag_status);
+    const auto& properties = controller_.properties();
+    api_.send_message(dialog, "TagsGroup", dc::dm_show_item, controller_.show_tags(), 0);
+    api_.send_message(dialog, "ShareGroup", dc::dm_show_item, controller_.show_sharing(), 0);
+    set_text(dialog, "PropertiesAddress", properties.address);
+    set_text(dialog, "PropertiesRegion", std::string(controller_.display_region()));
+    set_text(dialog, "PropertiesDetails", properties.details);
+    set_text(dialog, "TagStatus", properties.tag_status);
+    set_text(dialog, "PropertiesUrl", controller_.link_url());
+    set_text(dialog, "LinkStatus", controller_.link_status());
     std::string tags;
-    for (const auto& [key, value] : properties_.tags)
+    for (const auto& [key, value] : properties.tags)
         tags += key + " = " + value + '\n';
     set_text(dialog, "PropertiesTags", tags);
-    const bool can_sign = prepared_ && properties_.kind == PropertiesKind::object &&
-                          !closing_ && !signing_.valid();
+    const bool can_sign = controller_.can_sign();
     api_.send_message(dialog, "GenerateButton", dc::dm_enable, can_sign, 0);
     api_.send_message(dialog, "LinkExpiry", dc::dm_enable, can_sign, 0);
 }
 
-void PropertiesDialog::start_loading(std::uintptr_t dialog)
-{
-    started_ = true;
-    // Prefixes have no independent metadata or tags. Their initial snapshot is complete.
-    if (properties_.kind == PropertiesKind::prefix)
-        return;
-
-    preparing_ = true;
-    try
-    {
-        // Credential refresh and SSO prompts must run on the host's UI thread.
-        prepare_(properties_);
-        prepared_ = true;
-        if (!closing_ && !host_closed_)
-        {
-            loading_ = std::async(std::launch::async,
-                [this, properties = properties_]() mutable {
-                    return load_(std::move(properties), cancelled_);
-                });
-        }
-    }
-    catch (const std::exception& error)
-    {
-        properties_.details = error.what();
-        properties_.tag_status = "Properties unavailable.";
-    }
-    preparing_ = false;
-    if (!host_closed_)
-        update(dialog);
-}
-
 void PropertiesDialog::poll(std::uintptr_t dialog)
 {
-    using namespace std::chrono_literals;
-    if (loading_.valid() && loading_.wait_for(0s) == std::future_status::ready)
-    {
-        try
-        {
-            properties_ = loading_.get();
-        }
-        catch (const std::exception& error)
-        {
-            properties_.details = error.what();
-            properties_.tag_status = "Tags unavailable.";
-        }
+    const auto result = controller_.poll();
+    if (result.properties_changed || result.link_changed)
         update(dialog);
-    }
-    if (signing_.valid() && signing_.wait_for(0s) == std::future_status::ready)
-    {
-        try
-        {
-            const auto url = signing_.get();
-            set_text(dialog, "PropertiesUrl", url);
-            set_text(dialog, "LinkStatus", "Link generated.");
-        }
-        catch (const std::exception& error)
-        {
-            set_text(dialog, "LinkStatus", error.what());
-        }
-        update(dialog);
-    }
-    if (closing_ && !preparing_ && !loading_.valid() && !signing_.valid())
+    if (result.ready_to_close)
     {
         api_.send_message(dialog, "PropertiesTimer", dc::dm_enable, 0, 0);
         api_.send_message(dialog, nullptr, dc::dm_close, dc::id_cancel, 0);
@@ -119,23 +53,14 @@ void PropertiesDialog::poll(std::uintptr_t dialog)
 
 void PropertiesDialog::generate(std::uintptr_t dialog)
 {
-    if (!prepared_ || properties_.kind != PropertiesKind::object || closing_ || signing_.valid())
-        return;
     const auto selected = api_.send_message(dialog, "LinkExpiry", dc::dm_list_get_index, 0, 0);
-    if (selected < 0 || static_cast<std::size_t>(selected) >= std::size(expirations))
-        return;
-    set_text(dialog, "PropertiesUrl", "");
-    set_text(dialog, "LinkStatus", "Generating link...");
-    signing_ = std::async(std::launch::async, [this, selected] {
-        return presign_(expirations[selected]);
-    });
-    update(dialog);
+    if (controller_.start_signing(selected))
+        update(dialog);
 }
 
 void PropertiesDialog::close(std::uintptr_t dialog)
 {
-    closing_ = true;
-    cancelled_ = true;
+    controller_.request_close();
     set_text(dialog, nullptr, "S3 Properties - Closing...");
     api_.send_message(dialog, "CloseButton", dc::dm_enable, 0, 0);
     update(dialog);
@@ -159,7 +84,7 @@ std::intptr_t DCPCALL PropertiesDialog::dialog_proc(
         if (message == dc::dn_close)
         {
             state->host_closed_ = true;
-            state->cancelled_ = true;
+            state->controller_.cancel();
             return 0;
         }
         if (state->host_closed_)
@@ -168,7 +93,8 @@ std::intptr_t DCPCALL PropertiesDialog::dialog_proc(
         const std::string_view name = item ? item : "";
         if (message == dc::dn_init_dialog)
         {
-            state->api_.send_message(dialog, "LinkExpiry", dc::dm_list_set_index, 1, 0);
+            state->api_.send_message(dialog, "LinkExpiry", dc::dm_list_set_index,
+                                     static_cast<std::intptr_t>(default_link_expiry_index), 0);
             state->update(dialog);
             state->initialized_ = true;
         }
@@ -176,8 +102,12 @@ std::intptr_t DCPCALL PropertiesDialog::dialog_proc(
         {
             if (message == dc::dn_timer && name == "PropertiesTimer")
             {
-                if (!state->started_ && !state->closing_)
-                    state->start_loading(dialog);
+                if (!state->controller_.is_started() && !state->controller_.is_closing())
+                {
+                    state->controller_.start_loading();
+                    if (!state->host_closed_)
+                        state->update(dialog);
+                }
                 if (!state->host_closed_)
                     state->poll(dialog);
             }
@@ -189,12 +119,16 @@ std::intptr_t DCPCALL PropertiesDialog::dialog_proc(
                 *reinterpret_cast<std::uint16_t*>(wparam) = 0;
                 state->close(dialog);
             }
-            else if (!state->closing_ && message == dc::dn_click && name == "GenerateButton")
-                state->generate(dialog);
-            else if (!state->closing_ && message == dc::dn_change && name == "LinkExpiry")
+            else if (!state->controller_.is_closing() && message == dc::dn_click &&
+                     name == "GenerateButton")
             {
-                state->set_text(dialog, "PropertiesUrl", "");
-                state->set_text(dialog, "LinkStatus", "");
+                state->generate(dialog);
+            }
+            else if (!state->controller_.is_closing() && message == dc::dn_change &&
+                     name == "LinkExpiry")
+            {
+                state->controller_.clear_link();
+                state->update(dialog);
             }
         }
     }
@@ -204,23 +138,11 @@ std::intptr_t DCPCALL PropertiesDialog::dialog_proc(
         if (state)
         {
             state->failure_ = std::current_exception();
-            state->cancelled_ = true;
+            state->controller_.cancel();
             state->api_.send_message(dialog, nullptr, dc::dm_close, dc::id_cancel, 0);
         }
     }
     return 0;
-}
-
-void PropertiesDialog::finish_work()
-{
-    // DN_CLOSE is a notification, not a veto: the window manager can dismiss
-    // the form immediately. Join before returning to keep callback captures,
-    // the SDK lease, and the plugin code alive until both workers finish.
-    cancelled_ = true;
-    if (loading_.valid())
-        loading_.wait();
-    if (signing_.valid())
-        signing_.wait();
 }
 
 void PropertiesDialog::show(HWND)
@@ -231,15 +153,15 @@ void PropertiesDialog::show(HWND)
     try
     {
         api_.show_dialog(const_cast<char*>(embedded_dialogs::properties),
-                          sizeof(embedded_dialogs::properties) - 1, dialog_proc,
-                          dc::db_lfm, this, nullptr);
+                         sizeof(embedded_dialogs::properties) - 1, dialog_proc,
+                         dc::db_lfm, this, nullptr);
     }
     catch (...)
     {
-        finish_work();
+        controller_.finish_work();
         throw;
     }
-    finish_work();
+    controller_.finish_work();
     if (failure_)
         std::rethrow_exception(failure_);
     if (!initialized_)

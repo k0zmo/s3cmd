@@ -45,7 +45,7 @@ add_library(s3cmd-core STATIC
     src/fsplugin.h
     src/prereq.hpp
     src/platform.hpp
-    src/properties.hpp
+    src/properties.hpp             src/properties.cpp
     src/bucket_creation.hpp        src/bucket_creation.cpp
     src/config.hpp                 src/config.cpp
     src/core.hpp                   src/core.cpp
