@@ -103,4 +103,11 @@ struct RemotePath
     bool operator==(const RemotePath&) const = default;
 };
 
+void set_current_host(int plugin_number,
+                      tProgressProcW progress_proc,
+                      tLogProcW log_proc,
+                      tRequestProcW request_proc);
+PluginHost* current_host() noexcept;
+bool report_progress(const char16_t* source, const char16_t* target, int percent);
+
 } // namespace s3cmd

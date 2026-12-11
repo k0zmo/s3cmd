@@ -4,11 +4,19 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
 namespace s3cmd {
+
+namespace {
+
+std::optional<PluginHost> plugin_host{};
+
+} // namespace
 
 PluginHost::PluginHost(int plugin_number, tProgressProcW progress_proc, tLogProcW log_proc,
                        tRequestProcW request_proc)
@@ -106,6 +114,23 @@ std::string RemotePath::directory_prefix() const
     if (key.empty())
         return {};
     return key.back() == '/' ? key : key + '/';
+}
+
+void set_current_host(int plugin_number, tProgressProcW progress_proc, tLogProcW log_proc,
+                      tRequestProcW request_proc)
+{
+    plugin_host.emplace(plugin_number, progress_proc, log_proc, request_proc);
+}
+
+PluginHost* current_host() noexcept
+{
+    return plugin_host ? &*plugin_host : nullptr;
+}
+
+bool report_progress(const char16_t* source, const char16_t* target, int percent)
+{
+    assert(plugin_host);
+    return plugin_host->notify_progress(source, target, percent);
 }
 
 } // namespace s3cmd

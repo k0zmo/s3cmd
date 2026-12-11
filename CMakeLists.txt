@@ -46,15 +46,18 @@ add_library(s3cmd-core STATIC
     src/prereq.hpp
     src/platform.hpp
     src/properties.hpp             src/properties.cpp
+    src/aws_session.hpp            src/aws_session.cpp
     src/bucket_creation.hpp        src/bucket_creation.cpp
     src/config.hpp                 src/config.cpp
     src/core.hpp                   src/core.cpp
     src/creds.hpp                  src/creds.cpp
+    src/listing.hpp                src/listing.cpp
     src/log.cpp                    src/log.hpp
     src/resume.cpp                 src/resume.hpp
     src/s3.cpp                     src/s3.hpp
     src/sso.cpp                    src/sso.hpp
     src/toml.cpp                   src/toml.hpp
+    src/transfer.cpp
     src/utils.hpp                  src/utils.cpp
 )
 target_compile_features(s3cmd-core PUBLIC cxx_std_20)
