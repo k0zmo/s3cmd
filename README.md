@@ -80,7 +80,7 @@ The plugin exposes `Region` for buckets, folders, and objects, and `Storage clas
 
 Select Properties for a bucket, object, or folder to copy its real `s3://` address.
 Bucket and object properties show their region and tags.
-Object properties also show size, modification time, storage class, and ETag.
+Object properties also show size, modification time, storage class, ETag, and object metadata from `HeadObject` (such as content type, encryption, checksums, version ID, restore status, and custom metadata).
 For an object, select an expiry duration and Generate link to create a presigned download URL.
 
 ## Features

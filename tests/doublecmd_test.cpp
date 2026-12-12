@@ -589,19 +589,38 @@ TEST_CASE("Double Commander S3 Properties uses cached metadata, loads tags, and 
     using s3cmd::test::TemporaryEnvironment;
     s3cmd::test::temporary_config();
     REQUIRE(s3cmd::ProfileConfig("work").register_bucket("bucket", "eu-central-1"));
-    bool bucket{}, folder{}, denied{}, no_tags{}, nested_linux{};
+    bool bucket{}, folder{}, denied{}, head_denied{}, no_tags{}, nested_linux{};
     SECTION("object") {}
     SECTION("object with denied tags") { denied = true; }
+    SECTION("object with denied head") { head_denied = true; }
     SECTION("bucket") { bucket = true; }
     SECTION("bucket with no tags") { bucket = no_tags = true; }
     SECTION("folder") { folder = true; }
     SECTION("nested object with Linux separators") { nested_linux = true; }
     const std::string object_prefix = nested_linux ? "one/two/" : "";
     const std::string object_key = object_prefix + "r\xc3\xa9sum\xc3\xa9 #?.txt";
-    std::atomic<unsigned> tag_requests{}, unexpected_requests{};
+    std::atomic<unsigned> head_requests{}, tag_requests{}, unexpected_requests{};
     httplib::Server server;
     server.set_pre_routing_handler([&](const httplib::Request& request, httplib::Response& response) {
-        if (request.method == "GET" && request.has_param("tagging"))
+        if (request.method == "HEAD")
+        {
+            ++head_requests;
+            if (request.path != "/bucket/" + object_key)
+                ++unexpected_requests;
+            if (head_denied)
+            {
+                response.status = 403;
+            }
+            else
+            {
+                response.status = 200;
+                response.set_header("Content-Type", "text/plain");
+                response.set_header("x-amz-server-side-encryption", "AES256");
+                response.set_header("x-amz-version-id", "v123");
+                response.set_header("x-amz-meta-author", "alice");
+            }
+        }
+        else if (request.method == "GET" && request.has_param("tagging"))
         {
             ++tag_requests;
             if (request.path != (bucket ? "/bucket" : "/bucket/" + object_key))
@@ -680,6 +699,17 @@ TEST_CASE("Double Commander S3 Properties uses cached metadata, loads tags, and 
             CHECK(details.find("2026-10-23T12:00:00Z") != details.npos);
             CHECK(details.find("STANDARD_IA") != details.npos);
             CHECK(details.find("listed") != details.npos);
+            if (!head_denied)
+            {
+                CHECK(details.find("Content-Type: text/plain") != details.npos);
+                CHECK(details.find("Encryption: AES256") != details.npos);
+                CHECK(details.find("Version ID: v123") != details.npos);
+                CHECK(details.find("Metadata author: alice") != details.npos);
+            }
+            else
+            {
+                CHECK(details.find("Content-Type:") == details.npos);
+            }
             host.event("GenerateButton", dc::dn_click);
             host.pump_until([&] { return !host.controls["PropertiesUrl"].text.empty(); });
             const auto& link = host.controls["PropertiesUrl"].text;
@@ -699,6 +729,7 @@ TEST_CASE("Double Commander S3 Properties uses cached metadata, loads tags, and 
         path += folder ? u"\\folder" : u"\\r\u00e9sum\u00e9 #?.txt";
     CHECK(s3cmd::execute_file(path.data(), u"properties") == FS_EXEC_OK);
     CHECK(driver.closed);
+    CHECK(head_requests == (bucket || folder ? 0 : 1));
     CHECK(tag_requests == (folder ? 0 : 1));
     CHECK(unexpected_requests == 0);
     CHECK(driver.late_ui_calls == 0);

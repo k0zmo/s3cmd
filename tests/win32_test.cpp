@@ -309,9 +309,11 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
 {
     temporary_config();
     REQUIRE(s3cmd::ProfileConfig("work").register_bucket("bucket", "eu-central-1"));
-    bool bucket{}, folder{}, unlisted{}, uncached_file{}, tags_denied{}, no_tags{}, cancel{};
+    bool bucket{}, folder{}, unlisted{}, uncached_file{}, tags_denied{}, head_denied{}, no_tags{},
+        cancel{};
     SECTION("object") {}
     SECTION("object tags denied") { tags_denied = true; }
+    SECTION("object head denied") { head_denied = true; }
     SECTION("bucket tags") { bucket = true; }
     SECTION("bucket without tags") { bucket = no_tags = true; }
     SECTION("bucket tags denied") { bucket = tags_denied = true; }
@@ -322,10 +324,43 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
 
     const std::string object_key = "r\xc3\xa9sum\xc3\xa9 #?.txt";
     const std::u16string wide_key = u"r\u00e9sum\u00e9 #?.txt";
-    std::atomic<int> tag_requests{}, unexpected_requests{};
+    std::atomic<int> head_requests{}, tag_requests{}, unexpected_requests{};
+    std::atomic<bool> saw_checksum_mode{};
     httplib::Server server;
     server.set_pre_routing_handler([&](const httplib::Request& request, httplib::Response& response) {
-        if (request.method == "GET" && request.has_param("tagging"))
+        if (request.method == "HEAD")
+        {
+            ++head_requests;
+            if (request.path != "/bucket/" + object_key)
+                ++unexpected_requests;
+            saw_checksum_mode = request.get_header_value("x-amz-checksum-mode") == "ENABLED";
+            if (head_denied)
+            {
+                response.status = 403;
+            }
+            else
+            {
+                response.status = 200;
+                response.set_header("Content-Type", "text/plain; charset=utf-8");
+                response.set_header("Content-Encoding", "gzip");
+                response.set_header("Cache-Control", "max-age=3600");
+                response.set_header("x-amz-server-side-encryption", "aws:kms");
+                response.set_header("x-amz-server-side-encryption-aws-kms-key-id", "arn:aws:kms:eu-central-1:111122223333:key/abc");
+                response.set_header("x-amz-server-side-encryption-bucket-key-enabled", "true");
+                response.set_header("x-amz-checksum-sha256", "deadbeef==");
+                response.set_header("x-amz-checksum-type", "FULL_OBJECT");
+                response.set_header("x-amz-version-id", "v123");
+                response.set_header("x-amz-restore", "ongoing-request=\"false\", expiry-date=\"Fri, 23 Oct 2026 00:00:00 GMT\"");
+                response.set_header("x-amz-archive-status", "ARCHIVE_ACCESS");
+                response.set_header("x-amz-expiration", "expiry-date=\"Sat, 24 Oct 2026 00:00:00 GMT\", rule-id=\"expire-old\"");
+                response.set_header("x-amz-replication-status", "COMPLETED");
+                response.set_header("x-amz-object-lock-mode", "GOVERNANCE");
+                response.set_header("x-amz-object-lock-retain-until-date", "2026-12-31T00:00:00Z");
+                response.set_header("x-amz-object-lock-legal-hold", "ON");
+                response.set_header("x-amz-meta-author", "alice");
+            }
+        }
+        else if (request.method == "GET" && request.has_param("tagging"))
         {
             ++tag_requests;
             if (cancel)
@@ -423,6 +458,28 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
                 CHECK(details.find(u"2026-10-23T12:00:00Z") != details.npos);
                 CHECK(details.find(u"STANDARD_IA") != details.npos);
                 CHECK(details.find(u"listed") != details.npos);
+                if (!head_denied)
+                {
+                    CHECK(details.find(u"Content-Type: text/plain; charset=utf-8") != details.npos);
+                    CHECK(details.find(u"Content-Encoding: gzip") != details.npos);
+                    CHECK(details.find(u"Cache-Control: max-age=3600") != details.npos);
+                    CHECK(details.find(u"Encryption: aws:kms") != details.npos);
+                    CHECK(details.find(u"KMS key: arn:aws:kms:eu-central-1:111122223333:key/abc") != details.npos);
+                    CHECK(details.find(u"Bucket key: enabled") != details.npos);
+                    CHECK(details.find(u"Checksum (SHA256): deadbeef== (FULL_OBJECT)") != details.npos);
+                    CHECK(details.find(u"Version ID: v123") != details.npos);
+                    CHECK(details.find(u"Restore: ongoing-request=\"false\"") != details.npos);
+                    CHECK(details.find(u"Archive status: ARCHIVE_ACCESS") != details.npos);
+                    CHECK(details.find(u"Expiration: expiry-date=") != details.npos);
+                    CHECK(details.find(u"Replication: COMPLETED") != details.npos);
+                    CHECK(details.find(u"Object lock: GOVERNANCE until 2026-12-31T00:00:00Z") != details.npos);
+                    CHECK(details.find(u"Legal hold: ON") != details.npos);
+                    CHECK(details.find(u"Metadata author: alice") != details.npos);
+                }
+                else
+                {
+                    CHECK(details.find(u"Content-Type:") == details.npos);
+                }
                 CHECK(IsWindowEnabled(GetDlgItem(dialog, IDC_PROPERTIES_GENERATE)));
                 SendMessageW(dialog, WM_COMMAND, IDC_PROPERTIES_GENERATE, 0);
             }
@@ -452,6 +509,8 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
     CHECK_FALSE(driver.timed_out);
     CHECK(checked);
     CHECK(generated == (!bucket && !folder && !cancel));
+    CHECK(head_requests == (bucket || folder ? 0 : 1));
+    CHECK(saw_checksum_mode == (!bucket && !folder));
     CHECK(tag_requests == (folder ? 0 : 1));
     CHECK(unexpected_requests == 0);
 }

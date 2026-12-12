@@ -31,6 +31,7 @@
 #include <aws/s3/model/GetBucketTaggingRequest.h>
 #include <aws/s3/model/GetObjectTaggingRequest.h>
 #include <aws/s3/model/HeadBucketRequest.h>
+#include <aws/s3/model/HeadObjectRequest.h>
 #include <aws/s3/model/ListObjectsV2Request.h>
 #include <aws/s3/model/ObjectStorageClass.h>
 #include <aws/s3/model/PutObjectRequest.h>
@@ -81,6 +82,108 @@ bool register_existing_bucket(const RemotePath& path)
     }
     log_operation("RegisterBucket", path);
     return profile.register_bucket(path.bucket, region);
+}
+
+void load_head_metadata(Aws::S3::S3Client& client, const RemotePath& path,
+                        S3Properties& properties, const std::atomic<bool>& cancelled)
+{
+    Aws::S3::Model::HeadObjectRequest request;
+    request.SetBucket(path.bucket);
+    request.SetKey(path.key);
+    request.SetChecksumMode(Aws::S3::Model::ChecksumMode::ENABLED);
+    request.SetContinueRequestHandler(
+        [&cancelled](const Aws::Http::HttpRequest*) { return !cancelled.load(); });
+    log_operation("HeadObject", path);
+
+    const auto outcome = client.HeadObject(request);
+    if (!outcome.IsSuccess())
+        return;
+
+    const auto& result = outcome.GetResult();
+    auto append = [&](std::string_view label, std::string_view value) {
+        if (!value.empty())
+            properties.details += fmt::format("\r\n{}: {}", label, value);
+    };
+
+    // HTTP & delivery headers
+    append("Content-Type", result.GetContentType());
+    append("Content-Encoding", result.GetContentEncoding());
+    append("Content-Disposition", result.GetContentDisposition());
+    append("Cache-Control", result.GetCacheControl());
+    append("Content-Language", result.GetContentLanguage());
+    append("Expires", result.GetExpiresString());
+    append("Website redirect", result.GetWebsiteRedirectLocation());
+
+    // Encryption
+    if (result.GetServerSideEncryption() != Aws::S3::Model::ServerSideEncryption::NOT_SET)
+    {
+        append("Encryption",
+               Aws::S3::Model::ServerSideEncryptionMapper::GetNameForServerSideEncryption(
+                   result.GetServerSideEncryption()));
+    }
+    append("KMS key", result.GetSSEKMSKeyId());
+    if (result.GetBucketKeyEnabled())
+        append("Bucket key", "enabled");
+    append("SSE-C algorithm", result.GetSSECustomerAlgorithm());
+
+    // Checksums
+    const std::string checksum_suffix =
+        result.GetChecksumType() != Aws::S3::Model::ChecksumType::NOT_SET
+            ? fmt::format(" ({})",
+                          Aws::S3::Model::ChecksumTypeMapper::GetNameForChecksumType(
+                              result.GetChecksumType()))
+            : std::string{};
+    auto append_checksum = [&](std::string_view algorithm, const Aws::String& value) {
+        if (!value.empty())
+        {
+            properties.details +=
+                fmt::format("\r\nChecksum ({}): {}{}", algorithm, value, checksum_suffix);
+        }
+    };
+    append_checksum("CRC32", result.GetChecksumCRC32());
+    append_checksum("CRC32C", result.GetChecksumCRC32C());
+    append_checksum("CRC64NVME", result.GetChecksumCRC64NVME());
+    append_checksum("SHA1", result.GetChecksumSHA1());
+    append_checksum("SHA256", result.GetChecksumSHA256());
+
+    // Versioning, archival & lifecycle
+    append("Version ID", result.GetVersionId());
+    append("Restore", result.GetRestore());
+    if (result.GetArchiveStatus() != Aws::S3::Model::ArchiveStatus::NOT_SET)
+    {
+        append("Archive status", Aws::S3::Model::ArchiveStatusMapper::GetNameForArchiveStatus(
+                                     result.GetArchiveStatus()));
+    }
+    append("Expiration", result.GetExpiration());
+
+    // Replication & object lock
+    if (result.GetReplicationStatus() != Aws::S3::Model::ReplicationStatus::NOT_SET)
+    {
+        append("Replication", Aws::S3::Model::ReplicationStatusMapper::GetNameForReplicationStatus(
+                                  result.GetReplicationStatus()));
+    }
+    if (result.GetObjectLockMode() != Aws::S3::Model::ObjectLockMode::NOT_SET)
+    {
+        std::string lock = Aws::S3::Model::ObjectLockModeMapper::GetNameForObjectLockMode(
+            result.GetObjectLockMode());
+        if (result.GetObjectLockRetainUntilDate().Millis() != 0)
+        {
+            lock += fmt::format(
+                " until {}",
+                result.GetObjectLockRetainUntilDate().ToGmtString(Aws::Utils::DateFormat::ISO_8601));
+        }
+        append("Object lock", lock);
+    }
+    if (result.GetObjectLockLegalHoldStatus() != Aws::S3::Model::ObjectLockLegalHoldStatus::NOT_SET)
+    {
+        append("Legal hold",
+               Aws::S3::Model::ObjectLockLegalHoldStatusMapper::GetNameForObjectLockLegalHoldStatus(
+                   result.GetObjectLockLegalHoldStatus()));
+    }
+
+    // Custom user metadata (x-amz-meta-*)
+    for (const auto& [key, value] : result.GetMetadata())
+        properties.details += fmt::format("\r\nMetadata {}: {}", key, value);
 }
 
 S3Properties load_tags(Aws::S3::S3Client& client, const RemotePath& path, S3Properties properties,
@@ -170,6 +273,10 @@ void show_properties(HWND owner, const char16_t* remote_name)
         // Load
         [&](S3Properties props, const std::atomic<bool>& cancelled) {
             if (props.kind == PropertiesKind::prefix || cancelled)
+                return props;
+            if (props.kind == PropertiesKind::object)
+                load_head_metadata(*entry->client, path, props, cancelled);
+            if (cancelled)
                 return props;
             return load_tags(*entry->client, path, std::move(props), cancelled);
         },
