@@ -37,6 +37,7 @@ public:
     using PrepareFn = std::function<void(S3Properties&)>;
     using LoadFn = std::function<S3Properties(S3Properties, const std::atomic<bool>&)>;
     using PresignFn = std::function<std::string(unsigned)>;
+    using UnregisterFn = std::function<void()>;
 
     struct PollResult
     {
@@ -46,7 +47,7 @@ public:
     };
 
     PropertiesController(S3Properties properties, PrepareFn prepare, LoadFn load,
-                         PresignFn presign);
+                         PresignFn presign, UnregisterFn unregister = {});
 
     const S3Properties& properties() const noexcept { return properties_; }
     std::string_view display_region() const noexcept;
@@ -55,7 +56,9 @@ public:
 
     bool show_tags() const noexcept { return properties_.kind != PropertiesKind::prefix; }
     bool show_sharing() const noexcept { return properties_.kind == PropertiesKind::object; }
+    bool show_unregister() const noexcept;
     bool can_sign() const noexcept;
+    bool can_unregister() const noexcept;
     bool is_started() const noexcept { return started_; }
     bool is_closing() const noexcept { return closing_; }
     bool can_close() const noexcept;
@@ -63,6 +66,7 @@ public:
     void start_loading();
     PollResult poll();
     bool start_signing(std::ptrdiff_t expiry_index);
+    bool unregister();
     void clear_link();
     void set_link_status(std::string status);
     void request_close();
@@ -74,6 +78,7 @@ private:
     PrepareFn prepare_;
     LoadFn load_;
     PresignFn presign_;
+    UnregisterFn unregister_;
     std::atomic<bool> cancelled_{};
     std::future<S3Properties> loading_;
     std::future<std::string> signing_;
@@ -81,6 +86,7 @@ private:
     bool preparing_{};
     bool prepared_{};
     bool closing_{};
+    bool unregistered_{};
     std::string link_url_;
     std::string link_status_;
 };

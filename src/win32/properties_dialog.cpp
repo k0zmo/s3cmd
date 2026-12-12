@@ -24,8 +24,9 @@ void set_text(HWND dialog, int control, std::string_view text)
 } // namespace
 
 PropertiesDialog::PropertiesDialog(S3Properties properties, PrepareFn prepare, LoadFn load,
-                                   PresignFn presign)
-    : controller_(std::move(properties), std::move(prepare), std::move(load), std::move(presign))
+                                   PresignFn presign, UnregisterFn unregister)
+    : controller_(std::move(properties), std::move(prepare), std::move(load), std::move(presign),
+                  std::move(unregister))
 {
 }
 
@@ -50,6 +51,13 @@ void PropertiesDialog::update(HWND dialog)
     const int height = !show_tags ? 130 : show_sharing ? 318 : 218;
     RECT bounds{0, 0, 410, height};
     MapDialogRect(dialog, &bounds);
+    RECT unregister_bounds{7, height - 21, 75, 0};
+    MapDialogRect(dialog, &unregister_bounds);
+    SetWindowPos(GetDlgItem(dialog, IDC_PROPERTIES_UNREGISTER), nullptr, unregister_bounds.left,
+                 unregister_bounds.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowWindow(GetDlgItem(dialog, IDC_PROPERTIES_UNREGISTER),
+               controller_.show_unregister() ? SW_SHOW : SW_HIDE);
+    EnableWindow(GetDlgItem(dialog, IDC_PROPERTIES_UNREGISTER), controller_.can_unregister());
     RECT close_bounds{347, height - 21, 403, 0};
     MapDialogRect(dialog, &close_bounds);
     SetWindowPos(GetDlgItem(dialog, IDCANCEL), nullptr, close_bounds.left, close_bounds.top, 0, 0,
@@ -239,6 +247,12 @@ INT_PTR CALLBACK PropertiesDialog::dialog_proc(HWND dialog, UINT message, WPARAM
                     state->update(dialog);
                 return TRUE;
             }
+            case IDC_PROPERTIES_UNREGISTER:
+                if (state->controller_.unregister())
+                    state->close(dialog);
+                else
+                    state->update(dialog);
+                return TRUE;
             }
         }
     }

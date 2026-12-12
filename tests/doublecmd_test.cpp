@@ -589,14 +589,19 @@ TEST_CASE("Double Commander S3 Properties uses cached metadata, loads tags, and 
     using s3cmd::test::TemporaryEnvironment;
     s3cmd::test::temporary_config();
     REQUIRE(s3cmd::ProfileConfig("work").register_bucket("bucket", "eu-central-1"));
-    bool bucket{}, folder{}, denied{}, head_denied{}, no_tags{}, nested_linux{};
+    bool bucket{}, discovered_bucket{}, unregister_bucket{}, folder{}, denied{}, head_denied{},
+        no_tags{}, nested_linux{};
     SECTION("object") {}
     SECTION("object with denied tags") { denied = true; }
     SECTION("object with denied head") { head_denied = true; }
     SECTION("bucket") { bucket = true; }
     SECTION("bucket with no tags") { bucket = no_tags = true; }
+    SECTION("discovered bucket hides unregister") { bucket = discovered_bucket = true; }
+    SECTION("registered bucket can be unregistered") { bucket = unregister_bucket = true; }
     SECTION("folder") { folder = true; }
     SECTION("nested object with Linux separators") { nested_linux = true; }
+    if (discovered_bucket)
+        s3cmd::ProfileConfig("work").set_discovered_buckets({{"bucket", {"eu-central-1"}}});
     const std::string object_prefix = nested_linux ? "one/two/" : "";
     const std::string object_key = object_prefix + "r\xc3\xa9sum\xc3\xa9 #?.txt";
     std::atomic<unsigned> head_requests{}, tag_requests{}, unexpected_requests{};
@@ -681,6 +686,7 @@ TEST_CASE("Double Commander S3 Properties uses cached metadata, loads tags, and 
         CHECK(host.controls["PropertiesRegion"].text == "eu-central-1");
         CHECK(host.controls["ShareGroup"].visible == (!bucket && !folder));
         CHECK(host.controls["TagsGroup"].visible == !folder);
+        CHECK(host.controls["UnregisterButton"].visible == (bucket && !discovered_bucket));
         host.tick();
         if (!folder)
         {
@@ -720,18 +726,26 @@ TEST_CASE("Double Commander S3 Properties uses cached metadata, loads tags, and 
             CHECK(link.find("eu-central-1") != link.npos);
             CHECK(link.find("X-Amz-Signature=") != link.npos);
         }
-        host.event("CloseButton", dc::dn_click);
+        if (unregister_bucket)
+            host.event("UnregisterButton", dc::dn_click);
+        else
+            host.event("CloseButton", dc::dn_click);
     });
     std::u16string path = u"\\work\\bucket";
     if (nested_linux)
         path = u"/work/bucket/one/two/r\u00e9sum\u00e9 #?.txt";
     else if (!bucket)
         path += folder ? u"\\folder" : u"\\r\u00e9sum\u00e9 #?.txt";
-    CHECK(s3cmd::execute_file(path.data(), u"properties") == FS_EXEC_OK);
+    CHECK(s3cmd::execute_file(path.data(), u"properties") ==
+          (unregister_bucket ? FS_EXEC_SYMLINK : FS_EXEC_OK));
+    if (unregister_bucket)
+        CHECK(std::u16string_view(path.c_str()) == u"\\work");
     CHECK(driver.closed);
     CHECK(head_requests == (bucket || folder ? 0 : 1));
     CHECK(tag_requests == (folder ? 0 : 1));
     CHECK(unexpected_requests == 0);
+    CHECK(s3cmd::ProfileConfig("work").registered_buckets().contains("bucket") ==
+          !unregister_bucket);
     CHECK(driver.late_ui_calls == 0);
     CHECK_FALSE(driver.wrong_thread);
 }

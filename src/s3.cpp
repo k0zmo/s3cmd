@@ -42,6 +42,7 @@
 #include <atomic>
 #include <cstring>
 #include <exception>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -227,7 +228,7 @@ S3Properties load_tags(Aws::S3::S3Client& client, const RemotePath& path, S3Prop
     return properties;
 }
 
-void show_properties(HWND owner, const char16_t* remote_name)
+bool show_properties(HWND owner, const char16_t* remote_name)
 {
     std::optional<AwsLease> lease;
     const auto path = RemotePath::make(remote_name);
@@ -239,7 +240,11 @@ void show_properties(HWND owner, const char16_t* remote_name)
                                        : PropertiesKind::object;
     const auto key = properties.kind == PropertiesKind::prefix ? path.directory_prefix() : path.key;
     properties.address = fmt::format("s3://{}/{}", path.bucket, key);
-    properties.region = ProfileConfig(path.profile).bucket_region(path.bucket);
+    const ProfileConfig profile_config(path.profile);
+    const bool registered_bucket = properties.kind == PropertiesKind::bucket &&
+                                   !profile_config.has_discovered_buckets() &&
+                                   profile_config.registered_buckets().contains(path.bucket);
+    properties.region = profile_config.bucket_region(path.bucket);
     if (properties.kind == PropertiesKind::prefix)
     {
         properties.details = "Folder (S3 prefix)";
@@ -255,7 +260,18 @@ void show_properties(HWND owner, const char16_t* remote_name)
     }
     else
     {
-        properties.details = "S3 bucket";
+        properties.details = registered_bucket ? "S3 bucket (locally registered)" : "S3 bucket";
+    }
+
+    bool unregistered{};
+    PropertiesDialog::UnregisterFn unregister;
+    if (registered_bucket)
+    {
+        unregister = [&] {
+            if (!ProfileConfig(path.profile).unregister_bucket(path.bucket))
+                throw std::runtime_error("Cannot remove the local bucket registration.");
+            unregistered = true;
+        };
     }
 
     std::shared_ptr<ClientEntry> entry;
@@ -294,8 +310,10 @@ void show_properties(HWND owner, const char16_t* remote_name)
             if (url.empty())
                 throw std::runtime_error("Cannot generate a download link.");
             return url;
-        });
+        },
+        std::move(unregister));
     dialog.show(owner);
+    return unregistered;
 }
 
 } // namespace
@@ -366,7 +384,28 @@ try
         if (!path.profile.empty() && !path.bucket.empty() &&
             !(path.bucket == add_existing_bucket_entry && path.key.empty()))
         {
-            show_properties(owner, remote_name);
+            if (show_properties(owner, remote_name))
+            {
+#ifdef _WIN32
+                if (owner)
+                {
+                    // Hack for total commander to refresh the list view
+                    wchar_t class_name[32]{};
+                    if (GetClassNameW(owner, class_name, static_cast<int>(std::size(class_name))) > 0 &&
+                        std::wstring_view{class_name} == L"TTOTAL_CMD")
+                    {
+                        // Total Commander's internal message for invoking any built-in cm_* command
+                        constexpr UINT wm_tc_command = WM_USER + 51;
+                        // "cm_RereadSource=540;Reread source" from TOTALCMD.INC file
+                        constexpr WPARAM cm_reread_source = 540;
+                        PostMessageW(owner, wm_tc_command, cm_reread_source, 0);
+                        return FS_EXEC_OK;
+                    }
+                }
+#endif
+                remote_name[path.profile.data() + path.profile.size() - remote_name] = u'\0';
+                return FS_EXEC_SYMLINK;
+            }
         }
         return FS_EXEC_OK;
     }

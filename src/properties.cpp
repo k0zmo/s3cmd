@@ -8,11 +8,12 @@
 namespace s3cmd {
 
 PropertiesController::PropertiesController(S3Properties properties, PrepareFn prepare, LoadFn load,
-                                           PresignFn presign)
+                                           PresignFn presign, UnregisterFn unregister)
     : properties_(std::move(properties)),
       prepare_(std::move(prepare)),
       load_(std::move(load)),
-      presign_(std::move(presign))
+      presign_(std::move(presign)),
+      unregister_(std::move(unregister))
 {
 }
 
@@ -22,9 +23,19 @@ std::string_view PropertiesController::display_region() const noexcept
                                       : std::string_view{properties_.region};
 }
 
+bool PropertiesController::show_unregister() const noexcept
+{
+    return properties_.kind == PropertiesKind::bucket && static_cast<bool>(unregister_);
+}
+
 bool PropertiesController::can_sign() const noexcept
 {
     return prepared_ && properties_.kind == PropertiesKind::object && !closing_ && !signing_.valid();
+}
+
+bool PropertiesController::can_unregister() const noexcept
+{
+    return show_unregister() && !unregistered_ && !closing_;
 }
 
 bool PropertiesController::can_close() const noexcept
@@ -114,6 +125,23 @@ bool PropertiesController::start_signing(std::ptrdiff_t expiry_index)
     const auto seconds = link_expirations[expiry_index];
     signing_ = std::async(std::launch::async, [this, seconds] { return presign_(seconds); });
     return true;
+}
+
+bool PropertiesController::unregister()
+{
+    if (!can_unregister())
+        return false;
+    try
+    {
+        unregister_();
+        unregistered_ = true;
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        properties_.details = error.what();
+        return false;
+    }
 }
 
 void PropertiesController::clear_link()

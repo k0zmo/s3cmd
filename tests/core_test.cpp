@@ -1774,3 +1774,32 @@ TEST_CASE("PropertiesController coordinates preparation, async workers, and clos
     CHECK(controller.can_close());
     controller.finish_work();
 }
+
+TEST_CASE("PropertiesController only allows unregistering locally registered buckets", "[unit]")
+{
+    s3cmd::S3Properties bucket;
+    bucket.kind = s3cmd::PropertiesKind::bucket;
+
+    s3cmd::PropertiesController discovered(bucket, {}, {}, {});
+    CHECK_FALSE(discovered.show_unregister());
+    CHECK_FALSE(discovered.can_unregister());
+    CHECK_FALSE(discovered.unregister());
+
+    int attempts{};
+    s3cmd::PropertiesController registered(
+        bucket, {}, {}, {},
+        [&] {
+            if (++attempts == 1)
+                throw std::runtime_error("Cannot save s3cmd.toml");
+        });
+    CHECK(registered.show_unregister());
+    CHECK(registered.can_unregister());
+    CHECK_FALSE(registered.unregister());
+    CHECK(registered.properties().details == "Cannot save s3cmd.toml");
+    CHECK(registered.can_unregister());
+
+    CHECK(registered.unregister());
+    CHECK(attempts == 2);
+    CHECK_FALSE(registered.can_unregister());
+    CHECK_FALSE(registered.unregister());
+}

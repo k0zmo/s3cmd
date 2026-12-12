@@ -309,18 +309,25 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
 {
     temporary_config();
     REQUIRE(s3cmd::ProfileConfig("work").register_bucket("bucket", "eu-central-1"));
-    bool bucket{}, folder{}, unlisted{}, uncached_file{}, tags_denied{}, head_denied{}, no_tags{},
-        cancel{};
+    bool bucket{}, discovered_bucket{}, unregister_bucket{}, folder{}, unlisted{}, uncached_file{},
+        tags_denied{}, head_denied{}, no_tags{}, cancel{};
     SECTION("object") {}
     SECTION("object tags denied") { tags_denied = true; }
     SECTION("object head denied") { head_denied = true; }
     SECTION("bucket tags") { bucket = true; }
     SECTION("bucket without tags") { bucket = no_tags = true; }
     SECTION("bucket tags denied") { bucket = tags_denied = true; }
+    SECTION("discovered bucket hides unregister") { bucket = discovered_bucket = true; }
+    SECTION("registered bucket can be unregistered from Properties")
+    {
+        bucket = unregister_bucket = true;
+    }
     SECTION("listed virtual folder") { folder = true; }
     SECTION("unlisted virtual folder") { folder = unlisted = true; }
     SECTION("uncached file is treated as a folder") { folder = unlisted = uncached_file = true; }
     SECTION("closing during a tag request preserves listed metadata") { cancel = true; }
+    if (discovered_bucket)
+        s3cmd::ProfileConfig("work").set_discovered_buckets({{"bucket", {"eu-central-1"}}});
 
     const std::string object_key = "r\xc3\xa9sum\xc3\xa9 #?.txt";
     const std::u16string wide_key = u"r\u00e9sum\u00e9 #?.txt";
@@ -444,6 +451,8 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
             CHECK(dialog_text(dialog, IDC_PROPERTIES_REGION) == u"eu-central-1");
             CHECK(IsWindowVisible(GetDlgItem(dialog, IDC_PROPERTIES_LINK_GROUP)) == (!bucket && !folder));
             CHECK(IsWindowVisible(GetDlgItem(dialog, IDC_PROPERTIES_TAG_GROUP)) == !folder);
+            CHECK(IsWindowVisible(GetDlgItem(dialog, IDC_PROPERTIES_UNREGISTER)) ==
+                  (bucket && !discovered_bucket));
             const auto tags = dialog_text(dialog, IDC_PROPERTIES_TAG_STATUS);
             if (tags_denied)
                 CHECK(tags.find(u"AccessDenied") != tags.npos);
@@ -483,6 +492,11 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
                 CHECK(IsWindowEnabled(GetDlgItem(dialog, IDC_PROPERTIES_GENERATE)));
                 SendMessageW(dialog, WM_COMMAND, IDC_PROPERTIES_GENERATE, 0);
             }
+            else if (unregister_bucket)
+            {
+                CHECK(IsWindowEnabled(GetDlgItem(dialog, IDC_PROPERTIES_UNREGISTER)));
+                SendMessageW(dialog, WM_COMMAND, IDC_PROPERTIES_UNREGISTER, 0);
+            }
             else
             {
                 CHECK_FALSE(IsWindowEnabled(GetDlgItem(dialog, IDC_PROPERTIES_GENERATE)));
@@ -504,7 +518,10 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
     std::u16string path = u"\\work\\bucket";
     if (!bucket)
         path += u"\\" + (folder && !uncached_file ? std::u16string(u"folder") : wide_key);
-    CHECK(s3cmd::execute_file(path.data(), u"properties") == FS_EXEC_OK);
+    CHECK(s3cmd::execute_file(path.data(), u"properties") ==
+          (unregister_bucket ? FS_EXEC_SYMLINK : FS_EXEC_OK));
+    if (unregister_bucket)
+        CHECK(std::u16string_view(path.c_str()) == u"\\work");
     CHECK(driver.activated);
     CHECK_FALSE(driver.timed_out);
     CHECK(checked);
@@ -513,6 +530,8 @@ TEST_CASE("S3 Properties uses listed metadata, fetches tags, and signs the real 
     CHECK(saw_checksum_mode == (!bucket && !folder));
     CHECK(tag_requests == (folder ? 0 : 1));
     CHECK(unexpected_requests == 0);
+    CHECK(s3cmd::ProfileConfig("work").registered_buckets().contains("bucket") ==
+          !unregister_bucket);
 }
 
 TEST_CASE("Properties preserves loaded metadata when copying a link fails", "[unit]")

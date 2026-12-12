@@ -8,8 +8,9 @@
 namespace s3cmd {
 
 PropertiesDialog::PropertiesDialog(S3Properties properties, PrepareFn prepare, LoadFn load,
-                                   PresignFn presign)
-    : controller_(std::move(properties), std::move(prepare), std::move(load), std::move(presign))
+                                   PresignFn presign, UnregisterFn unregister)
+    : controller_(std::move(properties), std::move(prepare), std::move(load), std::move(presign),
+                  std::move(unregister))
 {
 }
 
@@ -37,6 +38,8 @@ void PropertiesDialog::update(std::uintptr_t dialog)
     const bool can_sign = controller_.can_sign();
     api_.send_message(dialog, "GenerateButton", dc::dm_enable, can_sign, 0);
     api_.send_message(dialog, "LinkExpiry", dc::dm_enable, can_sign, 0);
+    api_.send_message(dialog, "UnregisterButton", dc::dm_show_item, controller_.show_unregister(), 0);
+    api_.send_message(dialog, "UnregisterButton", dc::dm_enable, controller_.can_unregister(), 0);
 }
 
 void PropertiesDialog::poll(std::uintptr_t dialog)
@@ -123,6 +126,14 @@ std::intptr_t DCPCALL PropertiesDialog::dialog_proc(
                      name == "GenerateButton")
             {
                 state->generate(dialog);
+            }
+            else if (!state->controller_.is_closing() && message == dc::dn_click &&
+                     name == "UnregisterButton")
+            {
+                if (state->controller_.unregister())
+                    state->close(dialog);
+                else
+                    state->update(dialog);
             }
             else if (!state->controller_.is_closing() && message == dc::dn_change &&
                      name == "LinkExpiry")

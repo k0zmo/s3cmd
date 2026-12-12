@@ -164,6 +164,17 @@ object Properties: TDialogBox
     BorderSpacing.Around = 8
     BevelOuter = bvNone
     TabOrder = 3
+    object UnregisterButton: TButton
+      Left = 0
+      Top = 0
+      Width = 124
+      Height = 30
+      Anchors = [akTop, akLeft]
+      Caption = 'Unregister'
+      Visible = False
+      TabOrder = 0
+      OnClick = ButtonClick
+    end
     object CloseButton: TButton
       Left = 632
       Top = 0
@@ -172,7 +183,7 @@ object Properties: TDialogBox
       Anchors = [akTop, akRight]
       Caption = 'Close'
       Default = True
-      TabOrder = 0
+      TabOrder = 1
       OnClick = ButtonClick
     end
   end

@@ -15,8 +15,10 @@ public:
     using PrepareFn = PropertiesController::PrepareFn;
     using LoadFn = PropertiesController::LoadFn;
     using PresignFn = PropertiesController::PresignFn;
+    using UnregisterFn = PropertiesController::UnregisterFn;
 
-    PropertiesDialog(S3Properties properties, PrepareFn prepare, LoadFn load, PresignFn presign);
+    PropertiesDialog(S3Properties properties, PrepareFn prepare, LoadFn load, PresignFn presign,
+                     UnregisterFn unregister = {});
     void show(HWND owner);
 
 private:

@@ -24,5 +24,6 @@ BEGIN
     PUSHBUTTON "Copy &link", IDC_PROPERTIES_COPY_URL, 344, 228, 52, 14
     LTEXT "", IDC_PROPERTIES_LINK_STATUS, 14, 246, 382, 18
     LTEXT "Anyone with this link can download the object.\nTemporary credentials can expire before the selected duration.", IDC_PROPERTIES_WARNING, 14, 267, 382, 20
+    PUSHBUTTON "&Unregister", IDC_PROPERTIES_UNREGISTER, 7, 297, 68, 14
     DEFPUSHBUTTON "Close", IDCANCEL, 347, 297, 56, 14
 END
