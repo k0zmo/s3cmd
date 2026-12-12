@@ -486,6 +486,8 @@ try
         request.SetKey(path.key);
         request.SetBody(body);
         request.SetContentLength(static_cast<long long>(size));
+        if (const auto content_type = guess_content_type(path.key); !content_type.empty())
+            request.SetContentType(Aws::String{content_type.data(), content_type.size()});
         // Keep the upload conditional even if HEAD failed or the destination changed afterward.
         if (!overwrite)
             request.SetIfNoneMatch("*");

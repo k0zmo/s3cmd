@@ -93,7 +93,7 @@ For an object, select an expiry duration and Generate link to create a presigned
 - Finds and caches each bucket region for region-correct S3 requests.
 - Lists objects and directory prefixes with pagination, file sizes, and modification times.
 - Downloads objects through a sibling `.s3cmddownload` file, then replaces the destination after a successful transfer.
-- Uploads objects with overwrite protection.
+- Uploads objects with overwrite protection and automatic `Content-Type` detection.
 - Reports upload and download progress and supports cancellation from Total Commander.
 - Advertises background upload and download support to compatible hosts.
 - Supports move operations between S3 and the local file system. The source is removed only after a successful transfer.

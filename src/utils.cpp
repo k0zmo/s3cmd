@@ -4,6 +4,7 @@
 #  include <Windows.h>
 #endif
 
+#include <algorithm>
 #include <cstdint>
 #include <cwctype>
 #include <filesystem>
@@ -12,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace s3cmd {
 
@@ -212,6 +214,105 @@ bool write_file_atomically(const std::filesystem::path& path, std::string_view c
 
     std::filesystem::remove(temporary, ec);
     return false;
+}
+
+std::string_view guess_content_type(std::string_view path) noexcept
+{
+    using Entry = std::pair<std::string_view, std::string_view>;
+    static constexpr Entry mime_types[] = {
+        {"7z",       "application/x-7z-compressed"},
+        {"aac",      "audio/aac"},
+        {"avi",      "video/x-msvideo"},
+        {"avif",     "image/avif"},
+        {"bmp",      "image/bmp"},
+        {"bz2",      "application/x-bzip2"},
+        {"css",      "text/css"},
+        {"csv",      "text/csv"},
+        {"doc",      "application/msword"},
+        {"docx",     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+        {"flac",     "audio/flac"},
+        {"gif",      "image/gif"},
+        {"gz",       "application/gzip"},
+        {"heic",     "image/heic"},
+        {"heif",     "image/heif"},
+        {"htm",      "text/html"},
+        {"html",     "text/html"},
+        {"ico",      "image/vnd.microsoft.icon"},
+        {"ini",      "text/plain"},
+        {"jpeg",     "image/jpeg"},
+        {"jpg",      "image/jpeg"},
+        {"js",       "text/javascript"},
+        {"json",     "application/json"},
+        {"jsonl",    "application/x-ndjson"},
+        {"log",      "text/plain"},
+        {"m4a",      "audio/mp4"},
+        {"map",      "application/json"},
+        {"markdown", "text/markdown"},
+        {"md",       "text/markdown"},
+        {"mjs",      "text/javascript"},
+        {"mkv",      "video/x-matroska"},
+        {"mov",      "video/quicktime"},
+        {"mp3",      "audio/mpeg"},
+        {"mp4",      "video/mp4"},
+        {"ndjson",   "application/x-ndjson"},
+        {"ods",      "application/vnd.oasis.opendocument.spreadsheet"},
+        {"odt",      "application/vnd.oasis.opendocument.text"},
+        {"ogg",      "audio/ogg"},
+        {"opus",     "audio/opus"},
+        {"otf",      "font/otf"},
+        {"parquet",  "application/vnd.apache.parquet"},
+        {"pdf",      "application/pdf"},
+        {"png",      "image/png"},
+        {"ppt",      "application/vnd.ms-powerpoint"},
+        {"pptx",     "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+        {"rtf",      "application/rtf"},
+        {"sql",      "application/sql"},
+        {"svg",      "image/svg+xml"},
+        {"tar",      "application/x-tar"},
+        {"tif",      "image/tiff"},
+        {"tiff",     "image/tiff"},
+        {"toml",     "application/toml"},
+        {"tsv",      "text/tab-separated-values"},
+        {"ttf",      "font/ttf"},
+        {"txt",      "text/plain"},
+        {"wasm",     "application/wasm"},
+        {"wav",      "audio/wav"},
+        {"weba",     "audio/webm"},
+        {"webm",     "video/webm"},
+        {"webp",     "image/webp"},
+        {"woff",     "font/woff"},
+        {"woff2",    "font/woff2"},
+        {"xhtml",    "application/xhtml+xml"},
+        {"xls",      "application/vnd.ms-excel"},
+        {"xlsx",     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+        {"xml",      "application/xml"},
+        {"xz",       "application/x-xz"},
+        {"yaml",     "application/yaml"},
+        {"yml",      "application/yaml"},
+        {"zip",      "application/zip"},
+        {"zst",      "application/zstd"},
+    };
+    static_assert(std::ranges::is_sorted(mime_types, {}, &Entry::first));
+
+    const auto slash = path.find_last_of("/\\");
+    const auto filename = slash == std::string_view::npos ? path : path.substr(slash + 1);
+    const auto dot = filename.rfind('.');
+    if (dot == std::string_view::npos || dot == 0 || dot + 1 >= filename.size())
+        return {};
+
+    const auto ext = filename.substr(dot + 1);
+    constexpr auto ascii_lower = [](char c) noexcept {
+        return static_cast<unsigned char>((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c);
+    };
+    const auto iless = [&](std::string_view a, std::string_view b) noexcept {
+        return std::ranges::lexicographical_compare(a, b, {}, ascii_lower, ascii_lower);
+    };
+    const auto iequal = [&](std::string_view a, std::string_view b) noexcept {
+        return std::ranges::equal(a, b, {}, ascii_lower, ascii_lower);
+    };
+
+    const auto it = std::ranges::lower_bound(mime_types, ext, iless, &Entry::first);
+    return (it != std::end(mime_types) && iequal(it->first, ext)) ? it->second : std::string_view{};
 }
 
 } // namespace s3cmd

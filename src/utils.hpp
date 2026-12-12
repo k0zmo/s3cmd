@@ -20,6 +20,9 @@ bool commit_file(const std::filesystem::path& source, const std::filesystem::pat
                  bool replace);
 bool write_file_atomically(const std::filesystem::path& path, std::string_view content);
 
+// Returns an IANA MIME type inferred from the file extension, or empty if unknown.
+std::string_view guess_content_type(std::string_view path) noexcept;
+
 template <typename T>
 std::optional<T> parse_number(std::string_view text)
 {

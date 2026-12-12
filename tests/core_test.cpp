@@ -523,6 +523,57 @@ TEST_CASE("Put checks for overwrite conflicts before sending the file", "[unit]"
     CHECK(get_requests == 0);
 }
 
+TEST_CASE("Content-Type is inferred from file extensions and sent on upload", "[unit]")
+{
+    CHECK(s3cmd::guess_content_type("index.html") == "text/html");
+    CHECK(s3cmd::guess_content_type("dir/PHOTO.PNG") == "image/png");
+    CHECK(s3cmd::guess_content_type("nested\\data.Json") == "application/json");
+    CHECK(s3cmd::guess_content_type("archive.tar.gz") == "application/gzip");
+    CHECK(s3cmd::guess_content_type("docs/report.pdf") == "application/pdf");
+    CHECK(s3cmd::guess_content_type("no-extension").empty());
+    CHECK(s3cmd::guess_content_type("folder.html/readme").empty());
+    CHECK(s3cmd::guess_content_type(".hidden").empty());
+    CHECK(s3cmd::guess_content_type("trailing.").empty());
+    CHECK(s3cmd::guess_content_type("file.unknownext").empty());
+
+    auto& config = temporary_config();
+    const auto local = config.root / u"payload.bin";
+    const auto local_name = local.u16string();
+    std::ofstream(local, std::ios::binary) << "{\"ok\":true}";
+
+    std::string received_content_type;
+    httplib::Server server;
+    server.Put("/bucket/.*", [&](const httplib::Request& request, httplib::Response& response) {
+        received_content_type = request.get_header_value("Content-Type");
+        response.status = 200;
+    });
+    const auto port = server.bind_to_any_port("127.0.0.1");
+    REQUIRE(port > 0);
+    std::jthread worker([&](std::stop_token stop) {
+        std::stop_callback shutdown(stop, [&] { server.stop(); });
+        server.listen_after_bind();
+    });
+    server.wait_until_ready();
+
+    const auto endpoint = "http://127.0.0.1:" + std::to_string(port);
+    TemporaryEnvironment url("AWS_ENDPOINT_URL_S3", endpoint.c_str());
+    TemporaryEnvironment endpoints("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "false");
+    TemporaryEnvironment access("AWS_ACCESS_KEY_ID", "test");
+    TemporaryEnvironment secret("AWS_SECRET_ACCESS_KEY", "test");
+    TemporaryEnvironment region("AWS_DEFAULT_REGION", "us-east-1");
+    TemporaryEnvironment checksum("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required");
+    PluginSession session;
+
+    REQUIRE(s3cmd::put_file(local_name.c_str(), u"\\upload-test\\bucket\\dir\\Report.JSON",
+                            FS_COPYFLAGS_OVERWRITE) == FS_FILE_OK);
+    CHECK(received_content_type == "application/json");
+
+    received_content_type.clear();
+    REQUIRE(s3cmd::put_file(local_name.c_str(), u"\\upload-test\\bucket\\dir\\blob.custom",
+                            FS_COPYFLAGS_OVERWRITE) == FS_FILE_OK);
+    CHECK(received_content_type != "application/json");
+}
+
 TEST_CASE("Get resume state survives restart and rejects a changed object", "[unit]")
 {
     auto& config = temporary_config();
